@@ -23,14 +23,61 @@ This document outlines the implementation plan for adding Google Gemini's File S
 - Metadata filtering for targeted searches
 - Citations and grounding metadata in responses
 
+## API Design Overview
+
+The implementation uses a **stateful resource pattern** that matches Google's API method naming while providing an ergonomic PHP interface:
+
+```php
+// Method: fileSearchStores.list
+$stores = $client->fileSearchStores()->list(pageSize: 20);
+
+// Method: fileSearchStores.create
+$store = $client->fileSearchStores()->create(displayName: 'My Store');
+
+// Method: fileSearchStores.get
+// Scoped to a specific store by passing the ID
+$store = $client->fileSearchStores(fileSearchStoreId: 'abc-123')->get();
+
+// Method: fileSearchStores.delete
+$client->fileSearchStores(fileSearchStoreId: 'abc-123')->delete(force: true);
+
+// Method: media.uploadToFileSearchStore
+$operation = $client->fileSearchStores(fileSearchStoreId: 'abc-123')->uploadToFileSearchStore(
+    filePath: 'document.pdf'
+);
+
+// Method: fileSearchStores.documents.list
+$documents = $client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents()->list();
+
+// Method: fileSearchStores.documents.get
+// Further scoped to a specific document
+$document = $client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents(documentId: 'doc-456')->get();
+
+// Method: fileSearchStores.documents.query
+$results = $client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents(documentId: 'doc-456')->query(
+    query: 'What are the main topics?'
+);
+
+// Method: fileSearchStores.documents.delete
+$client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents(documentId: 'doc-456')->delete();
+```
+
+**Key Features:**
+- **ID Normalization**: Accepts both `'abc-123'` and `'fileSearchStores/abc-123'`
+- **Fluent Chaining**: Resources can be chained for nested operations
+- **Scope Validation**: Throws `InvalidArgumentException` if required IDs are missing
+- **Method Naming**: Matches Google API documentation for easy reference
+
 ## Architecture Alignment
 
-This implementation follows the existing SDK patterns:
+This implementation follows the existing SDK patterns with an enhanced stateful resource design:
 1. **Request/Response pattern** - All operations use typed Request/Response objects
-2. **Resource classes** - High-level API methods in Resource classes
-3. **Data objects** - Immutable DTOs implementing `Arrayable`
-4. **Enums** - Type-safe constants
-5. **Testing support** - `Fakeable` responses and `ClientFake` integration
+2. **Stateful resource classes** - Resources can be optionally scoped to specific IDs for fluent chaining
+3. **Name normalization** - Short IDs (`'abc-123'`) are normalized to full resource names (`'fileSearchStores/abc-123'`)
+4. **Data objects** - Immutable DTOs implementing `Arrayable`
+5. **Enums** - Type-safe constants
+6. **Testing support** - `Fakeable` responses and `ClientFake` integration
+7. **API method alignment** - Method names match Google's official API documentation exactly
 
 ## Implementation Components
 
@@ -123,6 +170,8 @@ enum DocumentState: string
 
 ### 3. Request Objects
 
+**All FileSearchStore-related requests are consolidated in `src/Requests/FileSearchStores/`** including Documents and Operations requests.
+
 #### FileSearchStores Requests (`src/Requests/FileSearchStores/`)
 
 **`CreateFileSearchStoreRequest.php`**
@@ -165,28 +214,32 @@ enum DocumentState: string
 - Method: POST
 - Body: `{ fileName: string, customMetadata?: array, chunkingConfig?: object }`
 
-#### Documents Requests (`src/Requests/Documents/`)
+#### Documents Requests (`src/Requests/FileSearchStores/`)
 
 **`GetDocumentRequest.php`**
 - Endpoint: `fileSearchStores/{storeId}/documents/{documentId}`
 - Method: GET
+- Uses normalized resource names
 
 **`ListDocumentsRequest.php`**
 - Endpoint: `fileSearchStores/{storeId}/documents`
 - Method: GET
 - Query params: `pageSize` (int|null), `pageToken` (string|null)
+- Uses normalized store ID
 
 **`DeleteDocumentRequest.php`**
 - Endpoint: `fileSearchStores/{storeId}/documents/{documentId}`
 - Method: DELETE
 - Query params: `force` (bool)
+- Uses normalized resource names
 
 **`QueryDocumentRequest.php`**
 - Endpoint: `fileSearchStores/{storeId}/documents/{documentId}:query`
 - Method: POST
 - Body: `{ query: string, resultsCount?: int, metadataFilters?: array }`
+- Uses normalized resource names
 
-#### Operations Requests (`src/Requests/Operations/`)
+#### Operations Requests (`src/Requests/FileSearchStores/`)
 
 **`GetOperationRequest.php`**
 - Endpoint: **Dynamic** - The operation `name` IS the full endpoint path
@@ -198,6 +251,8 @@ enum DocumentState: string
 - Pattern matches: `{name=fileSearchStores/*/operations/*}` or `{name=fileSearchStores/*/upload/operations/*}`
 
 ### 4. Response Objects
+
+**All FileSearchStore-related responses are consolidated in `src/Responses/FileSearchStores/`** including Documents and Operations responses.
 
 #### FileSearchStores Responses (`src/Responses/FileSearchStores/`)
 
@@ -221,7 +276,7 @@ enum DocumentState: string
 - Contains: `Operation` object
 - Implements `ResponseContract`, uses `Fakeable`
 
-#### Documents Responses (`src/Responses/Documents/`)
+#### Documents Responses (`src/Responses/FileSearchStores/`)
 
 **`GetDocumentResponse.php`**
 - Contains: `Document` object
@@ -235,7 +290,7 @@ enum DocumentState: string
 - Contains: `array<RelevantChunk> $relevantChunks`
 - Implements `ResponseContract`, uses `Fakeable`
 
-#### Operations Responses (`src/Responses/Operations/`)
+#### Operations Responses (`src/Responses/FileSearchStores/`)
 
 **`GetOperationResponse.php`**
 - Contains: `Operation` object
@@ -245,28 +300,42 @@ enum DocumentState: string
 
 #### `FileSearchStores.php`
 
-Primary resource for file search store management:
+**Stateful resource** - Can be scoped to a specific store ID or used for global operations.
 
 ```php
 class FileSearchStores implements FileSearchStoresContract
 {
-    public function __construct(private readonly TransporterContract $transporter) {}
+    public function __construct(
+        private readonly TransporterContract $transporter,
+        private readonly ?string $fileSearchStoreId = null
+    ) {}
 
-    // Create a new file search store
-    public function create(?string $displayName = null): FileSearchStore
+    // GLOBAL OPERATIONS (don't require scoped ID)
 
-    // Get a specific file search store
-    public function get(string $name): FileSearchStore
-
+    // Method: fileSearchStores.list
     // List all file search stores with pagination
     public function list(?int $pageSize = null, ?string $pageToken = null): ListFileSearchStoresResponse
 
-    // Delete a file search store
-    public function delete(string $name, bool $force = false): void
+    // Method: fileSearchStores.create
+    // Create a new file search store
+    public function create(?string $displayName = null): FileSearchStore
 
+    // SCOPED OPERATIONS (require $fileSearchStoreId to be set)
+
+    // Method: fileSearchStores.get
+    // Get a specific file search store
+    // Throws InvalidArgumentException if not scoped to a store
+    public function get(): FileSearchStore
+
+    // Method: fileSearchStores.delete
+    // Delete a file search store
+    // Throws InvalidArgumentException if not scoped to a store
+    public function delete(bool $force = false): void
+
+    // Method: media.uploadToFileSearchStore
     // Upload file directly to store (multipart upload)
+    // Throws InvalidArgumentException if not scoped to a store
     public function uploadToFileSearchStore(
-        string $fileSearchStoreName,
         string $filePath,
         ?string $displayName = null,
         ?array $customMetadata = null,
@@ -274,47 +343,119 @@ class FileSearchStores implements FileSearchStoresContract
         ?MimeType $mimeType = null
     ): Operation
 
+    // Method: fileSearchStores.importFile
     // Import existing file from Files API
+    // Throws InvalidArgumentException if not scoped to a store
     public function importFile(
-        string $fileSearchStoreName,
         string $fileName,
         ?array $customMetadata = null,
         ?ChunkingConfig $chunkingConfig = null
     ): Operation
 
-    // Get access to documents resource
-    public function documents(string $fileSearchStoreName): Documents
+    // Get access to documents resource (can be further scoped to a document)
+    // Throws InvalidArgumentException if not scoped to a store
+    public function documents(?string $documentId = null): Documents
+
+    // INTERNAL HELPERS
+
+    // Normalize short ID to full resource name
+    private function normalizeStoreName(string $id): string
+    {
+        if (str_starts_with($id, 'fileSearchStores/')) {
+            return $id;
+        }
+        return "fileSearchStores/{$id}";
+    }
+
+    // Get the normalized store name for this resource
+    // Throws InvalidArgumentException if not scoped
+    private function getStoreName(): string
+    {
+        if ($this->fileSearchStoreId === null) {
+            throw new InvalidArgumentException(
+                'This operation requires a file search store ID. ' .
+                'Use $client->fileSearchStores(\'store-id\')->methodName()'
+            );
+        }
+        return $this->normalizeStoreName($this->fileSearchStoreId);
+    }
 }
 ```
 
 #### `Documents.php`
 
-Resource for document operations within a store:
+**Stateful resource** - Always scoped to a store, optionally scoped to a specific document.
 
 ```php
 class Documents implements DocumentsContract
 {
     public function __construct(
         private readonly TransporterContract $transporter,
-        private readonly string $fileSearchStoreName
+        private readonly string $fileSearchStoreId,
+        private readonly ?string $documentId = null
     ) {}
 
-    // Get a specific document
-    public function get(string $documentName): Document
+    // GLOBAL OPERATIONS (work with store scope only)
 
+    // Method: fileSearchStores.documents.list
     // List documents in the store
     public function list(?int $pageSize = null, ?string $pageToken = null): ListDocumentsResponse
 
-    // Delete a document
-    public function delete(string $documentName, bool $force = false): void
+    // SCOPED OPERATIONS (require $documentId to be set)
 
+    // Method: fileSearchStores.documents.get
+    // Get a specific document
+    // Throws InvalidArgumentException if not scoped to a document
+    public function get(): Document
+
+    // Method: fileSearchStores.documents.delete
+    // Delete a document
+    // Throws InvalidArgumentException if not scoped to a document
+    public function delete(bool $force = false): void
+
+    // Method: fileSearchStores.documents.query
     // Query a document with semantic search
+    // Throws InvalidArgumentException if not scoped to a document
     public function query(
-        string $documentName,
         string $query,
         ?int $resultsCount = null,
         ?array $metadataFilters = null
     ): QueryDocumentResponse
+
+    // INTERNAL HELPERS
+
+    // Normalize document ID to full resource name
+    private function normalizeDocumentName(string $docId): string
+    {
+        $storePrefix = $this->normalizeStoreName($this->fileSearchStoreId);
+
+        if (str_starts_with($docId, "{$storePrefix}/documents/")) {
+            return $docId;
+        }
+        return "{$storePrefix}/documents/{$docId}";
+    }
+
+    // Normalize store ID to full resource name
+    private function normalizeStoreName(string $id): string
+    {
+        if (str_starts_with($id, 'fileSearchStores/')) {
+            return $id;
+        }
+        return "fileSearchStores/{$id}";
+    }
+
+    // Get the normalized document name for this resource
+    // Throws InvalidArgumentException if not scoped to a document
+    private function getDocumentName(): string
+    {
+        if ($this->documentId === null) {
+            throw new InvalidArgumentException(
+                'This operation requires a document ID. ' .
+                'Use $store->documents(\'doc-id\')->methodName()'
+            );
+        }
+        return $this->normalizeDocumentName($this->documentId);
+    }
 }
 ```
 
@@ -334,8 +475,8 @@ class Operations implements OperationsContract
      * @return Operation Updated operation with current status
      *
      * Example usage:
-     *   $op = $client->operations()->get($operation);
-     *   $op = $client->operations()->get('fileSearchStores/abc/operations/xyz');
+     *   $op = $client->operations()->get(operation: $operation);
+     *   $op = $client->operations()->get(operation: 'fileSearchStores/abc/operations/xyz');
      */
     public function get(Operation|string $operation): Operation
     {
@@ -354,10 +495,24 @@ Add methods to main Client class:
 ```php
 /**
  * File Search stores for RAG (Retrieval Augmented Generation)
+ *
+ * @param string|null $fileSearchStoreId Optional store ID to scope operations
+ *                                        Accepts short form ('abc-123') or full form ('fileSearchStores/abc-123')
+ * @return FileSearchStores Resource for file search store operations
+ *
+ * Examples:
+ *   $client->fileSearchStores()->list()                                    // List all stores
+ *   $client->fileSearchStores()->create(displayName: 'My Store')           // Create a store
+ *   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->get()         // Get specific store
+ *   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->delete()      // Delete store
+ *   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents()   // Access documents
  */
-public function fileSearchStores(): FileSearchStores
+public function fileSearchStores(?string $fileSearchStoreId = null): FileSearchStores
 {
-    return new FileSearchStores(transporter: $this->transporter);
+    return new FileSearchStores(
+        transporter: $this->transporter,
+        fileSearchStoreId: $fileSearchStoreId
+    );
 }
 
 /**
@@ -372,8 +527,51 @@ public function operations(): Operations
 ### 7. Contracts (`src/Contracts/Resources/`)
 
 **`FileSearchStoresContract.php`** - Interface for FileSearchStores resource
+```php
+interface FileSearchStoresContract
+{
+    // Global operations
+    public function list(?int $pageSize = null, ?string $pageToken = null): ListFileSearchStoresResponse;
+    public function create(?string $displayName = null): FileSearchStore;
+
+    // Scoped operations (require fileSearchStoreId)
+    public function get(): FileSearchStore;
+    public function delete(bool $force = false): void;
+    public function uploadToFileSearchStore(
+        string $filePath,
+        ?string $displayName = null,
+        ?array $customMetadata = null,
+        ?ChunkingConfig $chunkingConfig = null,
+        ?MimeType $mimeType = null
+    ): Operation;
+    public function importFile(
+        string $fileName,
+        ?array $customMetadata = null,
+        ?ChunkingConfig $chunkingConfig = null
+    ): Operation;
+    public function documents(?string $documentId = null): Documents;
+}
+```
+
 **`DocumentsContract.php`** - Interface for Documents resource
-**`OperationsContract.php`** - Interface for Operations resource
+```php
+interface DocumentsContract
+{
+    // Global operations (work with store scope)
+    public function list(?int $pageSize = null, ?string $pageToken = null): ListDocumentsResponse;
+
+    // Scoped operations (require documentId)
+    public function get(): Document;
+    public function delete(bool $force = false): void;
+    public function query(
+        string $query,
+        ?int $resultsCount = null,
+        ?array $metadataFilters = null
+    ): QueryDocumentResponse;
+}
+```
+
+**`OperationsContract.php`** - Interface for Operations resource (unchanged)
 
 ### 8. Testing Support
 
@@ -533,12 +731,12 @@ The `uploadToFileSearchStore` method requires multipart upload similar to `Files
 
 Operations are asynchronous:
 - Return `Operation` object immediately
-- Client polls using `operations()->get($operation)`
+- Client polls using `operations()->get(operation: $operation)`
 - Check `operation->done` boolean
 - Handle both success (`response`) and error (`error`) cases
 - Support polling with delays (user responsibility)
 
-### 3. Name Handling
+### 3. Name Handling and Normalization
 
 Resource names have hierarchical structure:
 - `fileSearchStores/{id}`
@@ -546,17 +744,26 @@ Resource names have hierarchical structure:
 - `fileSearchStores/{id}/operations/{opId}`
 - `fileSearchStores/{id}/upload/operations/{opId}`
 
-**No normalization** - Use names exactly as provided (matching Python SDK behavior):
+**Smart normalization** - Accept both short IDs and full resource names for better developer experience:
 ```php
-// Always use full resource names
-$client->fileSearchStores()->get('fileSearchStores/my-store-123');
-$client->fileSearchStores()->documents('fileSearchStores/my-store-123')->get('fileSearchStores/my-store-123/documents/doc-456');
+// All of these work equivalently:
+$client->fileSearchStores(fileSearchStoreId: 'my-store-123')->get();
+$client->fileSearchStores(fileSearchStoreId: 'fileSearchStores/my-store-123')->get();
 
-// Don't accept short forms - this is NOT supported:
-// $client->fileSearchStores()->get('my-store'); // ❌
+// Documents too:
+$client->fileSearchStores(fileSearchStoreId: 'my-store')->documents(documentId: 'doc-456')->get();
+$client->fileSearchStores(fileSearchStoreId: 'fileSearchStores/my-store')
+    ->documents(documentId: 'fileSearchStores/my-store/documents/doc-456')
+    ->get();
 ```
 
-**Rationale:** Python SDK doesn't normalize, and it's clearer to use full resource names matching API responses.
+**Implementation:**
+- Check if ID already has prefix (`fileSearchStores/`)
+- If yes, use as-is
+- If no, add the appropriate prefix
+- For documents, construct the full path: `fileSearchStores/{storeId}/documents/{docId}`
+
+**Rationale:** While the Python SDK doesn't normalize, PHP can offer a better developer experience by accepting both forms. The full resource names are still used internally and in API requests.
 
 ### 4. Metadata Filtering
 
@@ -594,7 +801,7 @@ Same pattern for:
 
 ### 6. Python SDK Parity (with PHP Idioms)
 
-Match Python SDK API surface while adapting for PHP conventions:
+Match Python SDK API surface while adapting for PHP conventions and improving usability:
 ```python
 # Python
 store = client.file_search_stores.create(config={'display_name': 'name'})
@@ -604,10 +811,10 @@ operation = client.file_search_stores.upload_to_file_search_store(
     config={'display_name': 'file-name'}
 )
 
-# PHP equivalent
+# PHP equivalent (improved with stateful resources)
 $store = $client->fileSearchStores()->create(displayName: 'name');
-$operation = $client->fileSearchStores()->uploadToFileSearchStore(
-    fileSearchStoreName: $store->name,
+$storeId = basename($store->name);
+$operation = $client->fileSearchStores(fileSearchStoreId: $storeId)->uploadToFileSearchStore(
     filePath: 'file.txt',
     displayName: 'file-name'
 );
@@ -617,6 +824,8 @@ Key differences for PHP:
 - Use camelCase method names (PHP convention)
 - Named parameters instead of config arrays (PHP 8.1+ feature)
 - Strong typing with enums and DTOs
+- **Stateful resources** - Resources can be scoped to specific IDs for cleaner API
+- **Name normalization** - Accept both short IDs and full resource names
 
 ### 7. Error Handling
 
@@ -636,13 +845,20 @@ use Gemini\Data\Tool;
 
 $client = Gemini::client($apiKey);
 
-// 1. Create file search store
+// 1. Method: fileSearchStores.create
+// Create file search store
 $store = $client->fileSearchStores()->create(displayName: 'My Documents');
-echo "Created store: {$store->name}\n";
+echo "Created store: {$store->name}\n"; // Output: fileSearchStores/my-documents-abc123
 
-// 2. Upload and import file (returns Operation immediately)
-$operation = $client->fileSearchStores()->uploadToFileSearchStore(
-    fileSearchStoreName: $store->name,
+// Extract the store ID from the name for convenience
+// $store->name is like "fileSearchStores/my-documents-abc123"
+// We can use either the full name or just the ID part
+$storeId = basename($store->name); // "my-documents-abc123"
+
+// 2. Method: media.uploadToFileSearchStore
+// Upload and import file (returns Operation immediately)
+// Note: Can use either full name or short ID
+$operation = $client->fileSearchStores(fileSearchStoreId: $storeId)->uploadToFileSearchStore(
     filePath: 'sample.txt',
     displayName: 'Sample Document'
 );
@@ -651,23 +867,24 @@ $operation = $client->fileSearchStores()->uploadToFileSearchStore(
 echo "Uploading";
 while (!$operation->done) {
     echo ".";
-    sleep(5);
-    $operation = $client->operations()->get($operation);
+    sleep(seconds: 5);
+    $operation = $client->operations()->get(operation: $operation);
 }
 echo "\n";
 
 // 4. Check for errors
 if ($operation->error) {
-    throw new Exception("Upload failed: {$operation->error->message}");
+    throw new Exception(message: "Upload failed: {$operation->error->message}");
 }
 
 echo "Upload complete!\n";
 
 // 5. Use file search in generation
+// Note: Must use full resource name in Tool
 $response = $client->generativeModel('gemini-2.5-flash')
     ->withTool(new Tool(
         fileSearch: new FileSearch(
-            fileSearchStoreNames: [$store->name]
+            fileSearchStoreNames: [$store->name] // Use full name here
         )
     ))
     ->generateContent('What is this document about?');
@@ -694,20 +911,20 @@ $file = $client->files()->upload(
     displayName: 'Sample File'
 );
 
+// Method: fileSearchStores.importFile
 // Then import into file search store
-$operation = $client->fileSearchStores()->importFile(
-    fileSearchStoreName: $store->name,
+$operation = $client->fileSearchStores(fileSearchStoreId: $storeId)->importFile(
     fileName: $file->name  // Use full file name from Files API
 );
 
 // Poll until complete
 while (!$operation->done) {
-    sleep(5);
-    $operation = $client->operations()->get($operation);
+    sleep(seconds: 5);
+    $operation = $client->operations()->get(operation: $operation);
 }
 
 if ($operation->error) {
-    throw new Exception("Import failed: {$operation->error->message}");
+    throw new Exception(message: "Import failed: {$operation->error->message}");
 }
 ```
 
@@ -718,8 +935,7 @@ use Gemini\Data\ChunkingConfig;
 use Gemini\Data\WhiteSpaceConfig;
 
 // Import with metadata
-$operation = $client->fileSearchStores()->importFile(
-    fileSearchStoreName: $store->name,
+$operation = $client->fileSearchStores(fileSearchStoreId: $storeId)->importFile(
     fileName: 'files/abc-123',
     customMetadata: [
         new CustomMetadata(key: 'author', stringValue: 'Robert Graves'),
@@ -746,29 +962,29 @@ $response = $client->generativeModel('gemini-2.5-flash')
 
 ### Document Management
 ```php
-// Access documents resource for a specific store
-$documents = $client->fileSearchStores()->documents($store->name);
-
+// Method: fileSearchStores.documents.list
 // List documents in store with pagination
-$response = $documents->list(pageSize: 10);
+$response = $client->fileSearchStores(fileSearchStoreId: $storeId)->documents()->list(pageSize: 10);
 foreach ($response->documents as $doc) {
     echo "{$doc->displayName}: {$doc->state->value} ({$doc->sizeBytes} bytes)\n";
 }
 
 // Get next page if available
 if ($response->nextPageToken) {
-    $nextPage = $documents->list(
+    $nextPage = $client->fileSearchStores(fileSearchStoreId: $storeId)->documents()->list(
         pageSize: 10,
         pageToken: $response->nextPageToken
     );
 }
 
-// Get specific document (use full resource name)
-$doc = $documents->get('fileSearchStores/my-store/documents/doc-123');
+// Method: fileSearchStores.documents.get
+// Get specific document (accepts short ID or full resource name)
+$docId = 'doc-123'; // Can also use 'fileSearchStores/my-store/documents/doc-123'
+$doc = $client->fileSearchStores(fileSearchStoreId: $storeId)->documents(documentId: $docId)->get();
 
+// Method: fileSearchStores.documents.query
 // Query document directly with semantic search
-$results = $documents->query(
-    documentName: $doc->name,
+$results = $client->fileSearchStores(fileSearchStoreId: $storeId)->documents(documentId: $docId)->query(
     query: 'What are the main topics?',
     resultsCount: 5
 );
@@ -778,8 +994,14 @@ foreach ($results->relevantChunks as $chunk) {
     echo "Text: {$chunk->chunkData}\n\n";
 }
 
+// Method: fileSearchStores.documents.delete
 // Delete document (force=true to delete chunks too)
-$documents->delete($doc->name, force: true);
+$client->fileSearchStores(fileSearchStoreId: $storeId)->documents(documentId: $docId)->delete(force: true);
+
+// Fluent chaining also works
+$client->fileSearchStores(fileSearchStoreId: 'my-store-123')
+    ->documents(documentId: 'my-doc-456')
+    ->delete(force: true);
 ```
 
 ## Testing Strategy
@@ -803,7 +1025,7 @@ use Gemini\Testing\ClientFake;
 use Gemini\Responses\FileSearchStores\CreateFileSearchStoreResponse;
 
 $fake = new ClientFake([
-    CreateFileSearchStoreResponse::fake([
+    CreateFileSearchStoreResponse::fake(data: [
         'name' => 'fileSearchStores/test-123',
         'displayName' => 'Test Store',
     ]),
@@ -811,10 +1033,10 @@ $fake = new ClientFake([
 
 $store = $fake->fileSearchStores()->create(displayName: 'Test Store');
 
-expect($store->name)->toBe('fileSearchStores/test-123');
+expect($store->name)->toBe(expected: 'fileSearchStores/test-123');
 
-$fake->fileSearchStores()->assertSent(function ($method, $params) {
-    return $method === 'create' && $params[0] === 'Test Store';
+$fake->fileSearchStores()->assertSent(callback: function ($method, $params) {
+    return $method === 'create' && $params['displayName'] === 'Test Store';
 });
 ```
 
@@ -931,12 +1153,23 @@ if ($this->fileSearch !== null) {
 
 This matches the existing pattern for `google_search` and `url_context`.
 
-### 8. Resource Name Format
-Always use full resource names (no short forms):
-- `fileSearchStores/abc-123` ✅
-- `abc-123` ❌
+### 8. Resource Name Normalization
+Accept both short IDs and full resource names:
+- `'abc-123'` ✅ (normalized to `'fileSearchStores/abc-123'`)
+- `'fileSearchStores/abc-123'` ✅ (used as-is)
 
-Python SDK doesn't normalize, so neither should we.
+**Implementation:**
+```php
+private function normalizeStoreName(string $id): string
+{
+    if (str_starts_with($id, 'fileSearchStores/')) {
+        return $id;
+    }
+    return "fileSearchStores/{$id}";
+}
+```
+
+This provides better DX while maintaining compatibility with full resource names returned by the API.
 
 ### 9. Document States
 Documents go through lifecycle states:
@@ -954,6 +1187,39 @@ Both stores and documents support `force` parameter:
 
 Default to `force: false` to prevent accidental data loss.
 
+### 11. Stateful Resource Validation
+Resources must validate scope before executing scoped operations:
+
+```php
+// In FileSearchStores class
+public function get(): FileSearchStore
+{
+    if ($this->fileSearchStoreId === null) {
+        throw new InvalidArgumentException(
+            'This operation requires a file search store ID. ' .
+            'Use $client->fileSearchStores(\'store-id\')->get()'
+        );
+    }
+    // ... proceed with operation
+}
+```
+
+**Operations requiring scope:**
+- FileSearchStores: `get()`, `delete()`, `uploadToFileSearchStore()`, `importFile()`, `documents()`
+- Documents: `get()`, `delete()`, `query()`
+
+**Operations NOT requiring scope:**
+- FileSearchStores: `list()`, `create()`
+- Documents: `list()`
+
+### 12. Method Naming Convention
+Method names match Google API documentation exactly:
+- Google API: `fileSearchStores.list` → PHP: `list()`
+- Google API: `fileSearchStores.get` → PHP: `get()`
+- Google API: `fileSearchStores.documents.query` → PHP: `query()`
+
+This makes the SDK easier to learn by referencing official Google documentation.
+
 ## Migration Notes
 
 This is a new feature (not breaking changes):
@@ -967,22 +1233,32 @@ This is a new feature (not breaking changes):
 1. **✅ Operation polling** - Match Python SDK: users poll manually, no automatic polling helper
    ```php
    while (!$operation->done) {
-       sleep(5);
-       $operation = $client->operations()->get($operation);
+       sleep(seconds: 5);
+       $operation = $client->operations()->get(operation: $operation);
    }
    ```
 
-2. **✅ Resource context** - Use nested pattern for documents: `$client->fileSearchStores()->documents($storeName)`
+2. **✅ Stateful resources** - Resources can be scoped to specific IDs for fluent API
+   ```php
+   // Scoped to a specific store
+   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->get();
+   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents()->list();
+
+   // Not scoped - for global operations
+   $client->fileSearchStores()->list();
+   $client->fileSearchStores()->create(displayName: 'New Store');
+   ```
 
 3. **✅ Pagination** - Match existing Files API: explicit pagination with `pageToken`, no auto-iterators
    ```php
    $response = $client->fileSearchStores()->list(pageSize: 10, pageToken: $token);
    ```
 
-4. **✅ Name handling** - No normalization: use resource names exactly as provided (match Python SDK)
+4. **✅ Name normalization** - Accept both short IDs and full resource names (improved DX over Python SDK)
    ```php
-   // Always use full names like 'fileSearchStores/abc-123'
-   $store = $client->fileSearchStores()->get('fileSearchStores/my-store');
+   // Both work - normalization happens internally
+   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->get();
+   $client->fileSearchStores(fileSearchStoreId: 'fileSearchStores/abc-123')->get();
    ```
 
 5. **✅ Operation endpoint** - Special case: operation name IS the endpoint (no path construction)
@@ -990,7 +1266,22 @@ This is a new feature (not breaking changes):
    // The name 'fileSearchStores/abc/operations/xyz' is used directly as endpoint
    ```
 
-6. **Future consideration** - Streaming uploads for very large files (not in initial implementation)
+6. **✅ Method naming** - Match Google API documentation exactly
+   ```php
+   // Methods named after Google API methods:
+   // fileSearchStores.list, fileSearchStores.get, fileSearchStores.documents.query, etc.
+   ```
+
+7. **✅ Error handling** - Throw `InvalidArgumentException` when scoped methods called without required ID
+   ```php
+   // This throws an exception - no store ID provided
+   $client->fileSearchStores()->get(); // ❌
+
+   // Correct usage with named parameter
+   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->get(); // ✅
+   ```
+
+8. **Future consideration** - Streaming uploads for very large files (not in initial implementation)
 
 ## Success Criteria
 
@@ -998,7 +1289,10 @@ This is a new feature (not breaking changes):
 - [ ] All data objects implement `Arrayable` with proper serialization
 - [ ] All requests properly construct endpoints and bodies
 - [ ] All responses properly parse API data
-- [ ] FileSearchStores resource matches Python SDK capabilities
+- [ ] **Stateful resources** - FileSearchStores and Documents can be scoped to specific IDs
+- [ ] **Name normalization** - Accept both short IDs and full resource names
+- [ ] **Scope validation** - Throw `InvalidArgumentException` when required IDs are missing
+- [ ] FileSearchStores resource matches Python SDK capabilities (with improved API)
 - [ ] Documents resource fully functional
 - [ ] Operations polling works correctly (both Operation object and string name)
 - [ ] Tool integration works with generateContent
@@ -1006,6 +1300,7 @@ This is a new feature (not breaking changes):
 - [ ] Pagination works correctly (matching Files API pattern)
 - [ ] Multipart upload works (similar to Files\UploadRequest)
 - [ ] Operation name used directly as endpoint (special case)
+- [ ] **Method naming** - All methods match Google API documentation naming
 
 ### Code Quality
 - [ ] Comprehensive test coverage (>80%)
@@ -1024,6 +1319,71 @@ This is a new feature (not breaking changes):
 - [ ] Examples show metadata filtering and citations
 - [ ] CLAUDE.md updated with architecture details
 - [ ] API limitations documented (file size, rate limits, supported models)
+
+## Summary of Key Changes from Original Plan
+
+This updated implementation plan introduces several architectural improvements over the original design:
+
+### 1. Stateful Resource Pattern
+**Original:** Resources required full resource names as parameters for every operation
+```php
+// Original approach
+$client->fileSearchStores()->get(name: 'fileSearchStores/abc-123');
+$client->fileSearchStores()->uploadToFileSearchStore(
+    fileSearchStoreName: 'fileSearchStores/abc-123',
+    filePath: 'file.txt'
+);
+$client->fileSearchStores()
+    ->documents(fileSearchStoreName: 'fileSearchStores/abc-123')
+    ->get(documentName: 'fileSearchStores/abc-123/documents/doc-456');
+```
+
+**Updated:** Resources can be scoped to specific IDs for cleaner, more fluent API
+```php
+// New approach
+$client->fileSearchStores(fileSearchStoreId: 'abc-123')->get();
+$client->fileSearchStores(fileSearchStoreId: 'abc-123')->uploadToFileSearchStore(filePath: 'file.txt');
+$client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents(documentId: 'doc-456')->get();
+```
+
+### 2. Name Normalization
+**Original:** Required full resource names only (no normalization)
+- User must always provide `'fileSearchStores/abc-123'`
+
+**Updated:** Accepts both short IDs and full resource names
+- `'abc-123'` is automatically normalized to `'fileSearchStores/abc-123'`
+- `'fileSearchStores/abc-123'` works as-is
+- Provides better developer experience while maintaining API compatibility
+
+### 3. Consolidated Folder Structure
+**Original:** Separate folders for Documents and Operations
+- `src/Requests/Documents/`
+- `src/Requests/Operations/`
+- `src/Responses/Documents/`
+- `src/Responses/Operations/`
+
+**Updated:** All FileSearchStore-related code in one place
+- `src/Requests/FileSearchStores/` (includes Documents and Operations requests)
+- `src/Responses/FileSearchStores/` (includes Documents and Operations responses)
+- Better organization and discoverability
+
+### 4. Method Naming Alignment
+**Updated:** Method names explicitly match Google API documentation
+- Comments reference official API methods (e.g., `// Method: fileSearchStores.list`)
+- Makes SDK easier to learn by cross-referencing Google's docs
+- Clear mapping between SDK methods and API endpoints
+
+### 5. Enhanced Error Handling
+**Updated:** Explicit validation for scoped operations
+- Throws `InvalidArgumentException` with helpful messages when scope is missing
+- Clear distinction between global operations (list, create) and scoped operations (get, delete)
+
+### Implementation Benefits
+✅ **Cleaner API** - Less repetition, more intuitive chaining
+✅ **Better DX** - Accept flexible input formats, validate early with clear errors
+✅ **Easier to learn** - Direct mapping to Google API documentation
+✅ **Well-organized** - Related code grouped together
+✅ **Type-safe** - Maintain strong typing and PHPStan compliance
 
 ## Timeline Estimate
 
