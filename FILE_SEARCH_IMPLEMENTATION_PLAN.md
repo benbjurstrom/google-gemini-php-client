@@ -51,23 +51,23 @@ $documents = $client->fileSearchStores('abc-123')->documents()->list();
 
 // Method: fileSearchStores.documents.get
 // Further scoped to a specific document
-$document = $client->fileSearchStores('abc-123')->documents(documentId: 'doc-456')->get();
+$document = $client->fileSearchStores('abc-123')->documents('doc-456')->get();
 
 // Method: fileSearchStores.documents.query
-$results = $client->fileSearchStores('abc-123')->documents(documentId: 'doc-456')->query(
+$results = $client->fileSearchStores('abc-123')->documents('doc-456')->query(
     query: 'What are the main topics?'
 );
 
 // Method: fileSearchStores.documents.delete
-$client->fileSearchStores('abc-123')->documents(documentId: 'doc-456')->delete();
+$client->fileSearchStores('abc-123')->documents('doc-456')->delete();
 
 // Method: fileSearchStores.operations.get
 // Poll general operations (nested under store)
-$operation = $client->fileSearchStores('abc-123')->operations(operationId: 'xyz')->get();
+$operation = $client->fileSearchStores('abc-123')->operations('xyz')->get();
 
 // Method: fileSearchStores.upload.operations.get
 // Poll upload operations (nested under store)
-$operation = $client->fileSearchStores('abc-123')->uploadOperations(operationId: 'up-789')->get();
+$operation = $client->fileSearchStores('abc-123')->uploadOperations('up-789')->get();
 ```
 
 **Key Features:**
@@ -856,19 +856,19 @@ $client->fileSearchStores('my-store-123')->get();
 $client->fileSearchStores('fileSearchStores/my-store-123')->get();
 
 // Documents too:
-$client->fileSearchStores('my-store')->documents(documentId: 'doc-456')->get();
+$client->fileSearchStores('my-store')->documents('doc-456')->get();
 $client->fileSearchStores('fileSearchStores/my-store')
-    ->documents(documentId: 'fileSearchStores/my-store/documents/doc-456')
+    ->documents('fileSearchStores/my-store/documents/doc-456')
     ->get();
 
 // Operations (nested under store):
-$client->fileSearchStores('my-store')->operations(operationId: 'op-123')->get();
+$client->fileSearchStores('my-store')->operations('op-123')->get();
 $client->fileSearchStores('fileSearchStores/my-store')
-    ->operations(operationId: 'fileSearchStores/my-store/operations/op-123')
+    ->operations('fileSearchStores/my-store/operations/op-123')
     ->get();
 
 // Upload operations:
-$client->fileSearchStores('my-store')->uploadOperations(operationId: 'up-456')->get();
+$client->fileSearchStores('my-store')->uploadOperations('up-456')->get();
 ```
 
 **Implementation:**
@@ -985,7 +985,7 @@ while (!$operation->done) {
     // Extract operation ID from operation name (e.g., "fileSearchStores/abc/upload/operations/xyz" -> "xyz")
     $opId = basename($operation->name);
     // Use nested uploadOperations API
-    $operation = $client->fileSearchStores($storeId)->uploadOperations(operationId: $opId)->get();
+    $operation = $client->fileSearchStores($storeId)->uploadOperations($opId)->get();
 }
 echo "\n";
 
@@ -1038,7 +1038,7 @@ $operation = $client->fileSearchStores($storeId)->importFile(
 $opId = basename($operation->name);
 while (!$operation->done) {
     sleep(seconds: 5);
-    $operation = $client->fileSearchStores($storeId)->operations(operationId: $opId)->get();
+    $operation = $client->fileSearchStores($storeId)->operations($opId)->get();
 }
 
 if ($operation->error) {
@@ -1098,11 +1098,11 @@ if ($response->nextPageToken) {
 // Method: fileSearchStores.documents.get
 // Get specific document (accepts short ID or full resource name)
 $docId = 'doc-123'; // Can also use 'fileSearchStores/my-store/documents/doc-123'
-$doc = $client->fileSearchStores($storeId)->documents(documentId: $docId)->get();
+$doc = $client->fileSearchStores($storeId)->documents($docId)->get();
 
 // Method: fileSearchStores.documents.query
 // Query document directly with semantic search
-$results = $client->fileSearchStores($storeId)->documents(documentId: $docId)->query(
+$results = $client->fileSearchStores($storeId)->documents($docId)->query(
     query: 'What are the main topics?',
     resultsCount: 5
 );
@@ -1114,21 +1114,21 @@ foreach ($results->relevantChunks as $chunk) {
 
 // Method: fileSearchStores.documents.delete
 // Delete document (force=true to delete chunks too)
-$client->fileSearchStores($storeId)->documents(documentId: $docId)->delete(force: true);
+$client->fileSearchStores($storeId)->documents($docId)->delete(force: true);
 
 // Fluent chaining also works
 $client->fileSearchStores('my-store-123')
-    ->documents(documentId: 'my-doc-456')
+    ->documents('my-doc-456')
     ->delete(force: true);
 
 // Operations polling with nested API
 $operation = $client->fileSearchStores('my-store-123')
-    ->operations(operationId: 'my-op-456')
+    ->operations('my-op-456')
     ->get();
 
 // Upload operations polling
 $uploadOp = $client->fileSearchStores('my-store-123')
-    ->uploadOperations(operationId: 'my-upload-op-789')
+    ->uploadOperations('my-upload-op-789')
     ->get();
 ```
 
@@ -1161,9 +1161,9 @@ $fake = new ClientFake([
 
 $store = $fake->fileSearchStores()->create(displayName: 'Test Store');
 
-expect($store->name)->toBe(expected: 'fileSearchStores/test-123');
+expect($store->name)->toBe('fileSearchStores/test-123');
 
-$fake->fileSearchStores()->assertSent(callback: function ($method, $params) {
+$fake->fileSearchStores()->assertSent(function ($method, $params) {
     return $method === 'create' && $params['displayName'] === 'Test Store';
 });
 ```
@@ -1484,7 +1484,7 @@ $client->fileSearchStores()
 // New approach
 $client->fileSearchStores('abc-123')->get();
 $client->fileSearchStores('abc-123')->uploadToFileSearchStore(filePath: 'file.txt');
-$client->fileSearchStores('abc-123')->documents(documentId: 'doc-456')->get();
+$client->fileSearchStores('abc-123')->documents('doc-456')->get();
 ```
 
 ### 2. Name Normalization
