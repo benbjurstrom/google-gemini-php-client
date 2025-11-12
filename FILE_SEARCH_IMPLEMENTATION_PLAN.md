@@ -1461,66 +1461,43 @@ This is a new feature (not breaking changes):
 - [ ] CLAUDE.md updated with architecture details
 - [ ] API limitations documented (file size, rate limits, supported models)
 
-## Summary of Key Changes from Original Plan
+## Key Architectural Features
 
-This updated implementation plan introduces several architectural improvements over the original design:
+This implementation plan includes several architectural features:
 
 ### 1. Stateful Resource Pattern
-**Original:** Resources required full resource names as parameters for every operation
+Resources can be scoped to specific IDs for cleaner, more fluent API:
 ```php
-// Original approach
-$client->fileSearchStores()->get(name: 'fileSearchStores/abc-123');
-$client->fileSearchStores()->uploadToFileSearchStore(
-    fileSearchStoreName: 'fileSearchStores/abc-123',
-    filePath: 'file.txt'
-);
-$client->fileSearchStores()
-    ->documents(fileSearchStoreName: 'fileSearchStores/abc-123')
-    ->get(documentName: 'fileSearchStores/abc-123/documents/doc-456');
-```
-
-**Updated:** Resources can be scoped to specific IDs for cleaner, more fluent API
-```php
-// New approach
 $client->fileSearchStores('abc-123')->get();
 $client->fileSearchStores('abc-123')->uploadToFileSearchStore(filePath: 'file.txt');
 $client->fileSearchStores('abc-123')->documents('doc-456')->get();
 ```
 
 ### 2. Name Normalization
-**Original:** Required full resource names only (no normalization)
-- User must always provide `'fileSearchStores/abc-123'`
-
-**Updated:** Accepts both short IDs and full resource names
+Accepts both short IDs and full resource names:
 - `'abc-123'` is automatically normalized to `'fileSearchStores/abc-123'`
 - `'fileSearchStores/abc-123'` works as-is
 - Provides better developer experience while maintaining API compatibility
 
 ### 3. Consolidated Folder Structure
-**Original:** Separate folders for Documents and Operations
-- `src/Requests/Documents/`
-- `src/Requests/Operations/`
-- `src/Responses/Documents/`
-- `src/Responses/Operations/`
-
-**Updated:** All FileSearchStore-related code in one place
+All FileSearchStore-related code in one place:
 - `src/Requests/FileSearchStores/` (includes Documents and Operations requests)
 - `src/Responses/FileSearchStores/` (includes Documents and Operations responses)
 - Better organization and discoverability
 
 ### 4. Method Naming Alignment
-**Updated:** Method names explicitly match Google API documentation
+Method names explicitly match Google API documentation:
 - Comments reference official API methods (e.g., `// Method: fileSearchStores.list`)
 - Makes SDK easier to learn by cross-referencing Google's docs
 - Clear mapping between SDK methods and API endpoints
 
 ### 5. Enhanced Error Handling
-**Updated:** Explicit validation for scoped operations
+Explicit validation for scoped operations:
 - Throws `InvalidArgumentException` with helpful messages when scope is missing
 - Clear distinction between global operations (list, create) and scoped operations (get, delete)
 
 ### 6. Nested Operations Resources
-**Updated:** Operations are first-class nested resources under FileSearchStores, mirroring Documents
+Operations are first-class nested resources under FileSearchStores, mirroring Documents:
 - `operations(?string $operationId = null)` - General operations (fileSearchStores.operations.get)
 - `uploadOperations(?string $operationId = null)` - Upload operations (fileSearchStores.upload.operations.get)
 - Both operation families supported per Google's API spec
