@@ -36,30 +36,38 @@ $store = $client->fileSearchStores()->create(displayName: 'My Store');
 
 // Method: fileSearchStores.get
 // Scoped to a specific store by passing the ID
-$store = $client->fileSearchStores(fileSearchStoreId: 'abc-123')->get();
+$store = $client->fileSearchStores('abc-123')->get();
 
 // Method: fileSearchStores.delete
-$client->fileSearchStores(fileSearchStoreId: 'abc-123')->delete(force: true);
+$client->fileSearchStores('abc-123')->delete(force: true);
 
 // Method: media.uploadToFileSearchStore
-$operation = $client->fileSearchStores(fileSearchStoreId: 'abc-123')->uploadToFileSearchStore(
+$operation = $client->fileSearchStores('abc-123')->uploadToFileSearchStore(
     filePath: 'document.pdf'
 );
 
 // Method: fileSearchStores.documents.list
-$documents = $client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents()->list();
+$documents = $client->fileSearchStores('abc-123')->documents()->list();
 
 // Method: fileSearchStores.documents.get
 // Further scoped to a specific document
-$document = $client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents(documentId: 'doc-456')->get();
+$document = $client->fileSearchStores('abc-123')->documents(documentId: 'doc-456')->get();
 
 // Method: fileSearchStores.documents.query
-$results = $client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents(documentId: 'doc-456')->query(
+$results = $client->fileSearchStores('abc-123')->documents(documentId: 'doc-456')->query(
     query: 'What are the main topics?'
 );
 
 // Method: fileSearchStores.documents.delete
-$client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents(documentId: 'doc-456')->delete();
+$client->fileSearchStores('abc-123')->documents(documentId: 'doc-456')->delete();
+
+// Method: fileSearchStores.operations.get
+// Poll general operations (nested under store)
+$operation = $client->fileSearchStores('abc-123')->operations(operationId: 'xyz')->get();
+
+// Method: fileSearchStores.upload.operations.get
+// Poll upload operations (nested under store)
+$operation = $client->fileSearchStores('abc-123')->uploadOperations(operationId: 'up-789')->get();
 ```
 
 **Key Features:**
@@ -356,6 +364,16 @@ class FileSearchStores implements FileSearchStoresContract
     // Throws InvalidArgumentException if not scoped to a store
     public function documents(?string $documentId = null): Documents
 
+    // Method: fileSearchStores.operations.get
+    // Get access to general operations resource (can be further scoped to an operation)
+    // Throws InvalidArgumentException if not scoped to a store
+    public function operations(?string $operationId = null): Operations
+
+    // Method: fileSearchStores.upload.operations.get
+    // Get access to upload operations resource (can be further scoped to an operation)
+    // Throws InvalidArgumentException if not scoped to a store
+    public function uploadOperations(?string $operationId = null): UploadOperations
+
     // INTERNAL HELPERS
 
     // Normalize short ID to full resource name
@@ -459,29 +477,98 @@ class Documents implements DocumentsContract
 }
 ```
 
-#### `Operations.php`
+#### `Operations.php` (Scoped - Nested under FileSearchStores)
 
-Resource for polling long-running operations:
+**Stateful resource** - Always scoped to a store, optionally scoped to a specific operation.
 
 ```php
-class Operations implements OperationsContract
+final class Operations implements OperationsContract
 {
-    public function __construct(private readonly TransporterContract $transporter) {}
+    public function __construct(
+        private readonly TransporterContract $transporter,
+        private readonly string $fileSearchStoreId,
+        private readonly ?string $operationId = null
+    ) {}
 
-    /**
-     * Get operation status by name or Operation object
-     *
-     * @param Operation|string $operation Either an Operation object or operation name string
-     * @return Operation Updated operation with current status
-     *
-     * Example usage:
-     *   $op = $client->operations()->get(operation: $operation);
-     *   $op = $client->operations()->get(operation: 'fileSearchStores/abc/operations/xyz');
-     */
-    public function get(Operation|string $operation): Operation
+    // SCOPED OPERATIONS (require $operationId to be set)
+
+    // Method: fileSearchStores.operations.get
+    // Get a specific operation
+    // Throws InvalidArgumentException if not scoped to an operation
+    public function get(): Operation
     {
-        $name = $operation instanceof Operation ? $operation->name : $operation;
-        // Use name directly as endpoint
+        if ($this->operationId === null) {
+            throw new InvalidArgumentException(
+                'This operation requires an operation ID. ' .
+                'Use $client->fileSearchStores(\'store-id\')->operations(\'op-id\')->get()'
+            );
+        }
+        $name = $this->normalizeOperationName($this->fileSearchStoreId, $this->operationId);
+        // Operation name IS the endpoint path:
+        // GET /v1beta/{name=fileSearchStores/*/operations/*}
+        // e.g. fileSearchStores/abc-123/operations/xyz
+        // (Spec: fileSearchStores.operations.get)
+        return $this->transporter->request(new GetOperationRequest(name: $name))
+            ->toOperation();
+    }
+
+    // INTERNAL HELPERS
+
+    // Normalize operation ID to full resource name
+    private function normalizeOperationName(string $storeId, string $opId): string
+    {
+        $store = str_starts_with($storeId, 'fileSearchStores/') ? $storeId : "fileSearchStores/{$storeId}";
+        if (str_starts_with($opId, "{$store}/operations/")) {
+            return $opId;
+        }
+        return "{$store}/operations/{$opId}";
+    }
+}
+```
+
+#### `UploadOperations.php` (Scoped - Nested under FileSearchStores)
+
+**Stateful resource** - Always scoped to a store, optionally scoped to a specific upload operation.
+
+```php
+final class UploadOperations implements OperationsContract
+{
+    public function __construct(
+        private readonly TransporterContract $transporter,
+        private readonly string $fileSearchStoreId,
+        private readonly ?string $operationId = null
+    ) {}
+
+    // SCOPED OPERATIONS (require $operationId to be set)
+
+    // Method: fileSearchStores.upload.operations.get
+    // Get a specific upload operation
+    // Throws InvalidArgumentException if not scoped to an operation
+    public function get(): Operation
+    {
+        if ($this->operationId === null) {
+            throw new InvalidArgumentException(
+                'This operation requires an operation ID. ' .
+                'Use $client->fileSearchStores(\'store-id\')->uploadOperations(\'op-id\')->get()'
+            );
+        }
+        $name = $this->normalizeUploadOperationName($this->fileSearchStoreId, $this->operationId);
+        // GET /v1beta/{name=fileSearchStores/*/upload/operations/*}
+        // (Spec: fileSearchStores.upload.operations.get)
+        return $this->transporter->request(new GetOperationRequest(name: $name))
+            ->toOperation();
+    }
+
+    // INTERNAL HELPERS
+
+    // Normalize upload operation ID to full resource name
+    private function normalizeUploadOperationName(string $storeId, string $opId): string
+    {
+        $store = str_starts_with($storeId, 'fileSearchStores/') ? $storeId : "fileSearchStores/{$storeId}";
+        if (str_starts_with($opId, "{$store}/upload/operations/")) {
+            return $opId;
+        }
+        return "{$store}/upload/operations/{$opId}";
     }
 }
 ```
@@ -503,25 +590,18 @@ Add methods to main Client class:
  * Examples:
  *   $client->fileSearchStores()->list()                                    // List all stores
  *   $client->fileSearchStores()->create(displayName: 'My Store')           // Create a store
- *   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->get()         // Get specific store
- *   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->delete()      // Delete store
- *   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents()   // Access documents
+ *   $client->fileSearchStores('abc-123')->get()         // Get specific store
+ *   $client->fileSearchStores('abc-123')->delete()      // Delete store
+ *   $client->fileSearchStores('abc-123')->documents()   // Access documents
  */
 public function fileSearchStores(?string $fileSearchStoreId = null): FileSearchStores
 {
     return new FileSearchStores(
         transporter: $this->transporter,
-        fileSearchStoreId: $fileSearchStoreId
+        $fileSearchStoreId
     );
 }
 
-/**
- * Operations for polling long-running tasks
- */
-public function operations(): Operations
-{
-    return new Operations(transporter: $this->transporter);
-}
 ```
 
 ### 7. Contracts (`src/Contracts/Resources/`)
@@ -550,6 +630,8 @@ interface FileSearchStoresContract
         ?ChunkingConfig $chunkingConfig = null
     ): Operation;
     public function documents(?string $documentId = null): Documents;
+    public function operations(?string $operationId = null): Operations;
+    public function uploadOperations(?string $operationId = null): UploadOperations;
 }
 ```
 
@@ -571,7 +653,15 @@ interface DocumentsContract
 }
 ```
 
-**`OperationsContract.php`** - Interface for Operations resource (unchanged)
+**`OperationsContract.php`** - Interface for Operations resource
+```php
+interface OperationsContract
+{
+    public function get(): Operation;
+}
+```
+
+**Note:** Both scoped `Operations` and `UploadOperations` implement this contract.
 
 ### 8. Testing Support
 
@@ -590,23 +680,28 @@ interface DocumentsContract
 - `query_document.json`
 
 **`Operations/`**
+- `get_operation.json` (general operation)
 - `get_operation_pending.json`
 - `get_operation_complete.json`
 - `get_operation_error.json`
+- `get_upload_operation.json` (upload operation)
 
 #### ClientFake Updates (`src/Testing/ClientFake.php`)
 
 Add support for:
 - `$fake->fileSearchStores()` - Returns fake FileSearchStores resource
-- `$fake->operations()` - Returns fake Operations resource
+- `$fake->fileSearchStores('store-id')->operations('op-id')` - Returns fake scoped Operations resource
+- `$fake->fileSearchStores('store-id')->uploadOperations('op-id')` - Returns fake scoped UploadOperations resource
 - `$fake->assertSent(FileSearchStores::class, ...)`
 - `$fake->assertSent(Operations::class, ...)`
+- `$fake->assertSent(UploadOperations::class, ...)`
 
 #### Testing Resource Classes (`src/Testing/Resources/`)
 
 **`FileSearchStoresFake.php`** - Fake implementation
 **`DocumentsFake.php`** - Fake implementation
-**`OperationsFake.php`** - Fake implementation
+**`OperationsFake.php`** - Fake implementation (scoped, nested under store)
+**`UploadOperationsFake.php`** - Fake implementation (scoped, nested under store)
 
 ### 9. Tests (`tests/`)
 
@@ -623,8 +718,10 @@ Add support for:
 - Test pagination
 
 **`tests/Resources/OperationsTest.php`**
-- Test operation polling
-- Test with Operation object and string name
+- Test scoped operations polling (nested under store)
+- Test scoped upload operations polling
+- Test normalization (short IDs and full names)
+- Test scope validation (throws exception when operation ID missing)
 
 **`tests/Data/FileSearchTest.php`**
 - Test FileSearch tool integration
@@ -679,14 +776,16 @@ Note: PHPStan errors for missing Documents class will be resolved in Phase 4.
 8. ✅ Wire up `documents($storeName)` accessor in FileSearchStores
 9. ✅ Write tests for all document operations
 
-### Phase 5: Operations Resource (~3-4 hours)  ✅ COMPLETE
+### Phase 5: Operations Resource (~4-5 hours)
 1. ✅ Create `GetOperationRequest` (special: name IS the endpoint)
 2. ✅ Create `GetOperationResponse`
-3. ✅ Create `Operations` resource class with `get()` method
-4. ✅ Create `OperationsContract` interface
-5. ✅ Add `operations()` method to `Client`
-6. ✅ Test operation polling flow (pending → complete/error)
-7. ✅ Test with both Operation object and string name
+3. ✅ Create scoped `Operations` resource class (nested under FileSearchStores)
+4. ✅ Create scoped `UploadOperations` resource class (nested under FileSearchStores)
+5. ✅ Create `OperationsContract` interface
+6. ✅ Add `operations()` and `uploadOperations()` accessors to `FileSearchStores`
+7. ✅ Test scoped operations polling (nested under store)
+8. ✅ Test scoped upload operations polling
+9. ✅ Test normalization and scope validation
 
 ### Phase 6: Testing Support (~4-6 hours)
 1. ✅ Create fixture: `create_file_search_store.json`
@@ -731,30 +830,45 @@ The `uploadToFileSearchStore` method requires multipart upload similar to `Files
 
 Operations are asynchronous:
 - Return `Operation` object immediately
-- Client polls using `operations()->get(operation: $operation)`
+- Client polls using nested operations API:
+  - General operations: `fileSearchStores('store-id')->operations('op-id')->get()`
+  - Upload operations: `fileSearchStores('store-id')->uploadOperations('op-id')->get()`
 - Check `operation->done` boolean
 - Handle both success (`response`) and error (`error`) cases
 - Support polling with delays (user responsibility)
+
+**Two operation families:**
+- `fileSearchStores/*/operations/*` - General operations (e.g., import operations)
+- `fileSearchStores/*/upload/operations/*` - Upload-specific operations
 
 ### 3. Name Handling and Normalization
 
 Resource names have hierarchical structure:
 - `fileSearchStores/{id}`
 - `fileSearchStores/{id}/documents/{docId}`
-- `fileSearchStores/{id}/operations/{opId}`
-- `fileSearchStores/{id}/upload/operations/{opId}`
+- `fileSearchStores/{id}/operations/{opId}` (general operations)
+- `fileSearchStores/{id}/upload/operations/{opId}` (upload operations)
 
 **Smart normalization** - Accept both short IDs and full resource names for better developer experience:
 ```php
 // All of these work equivalently:
-$client->fileSearchStores(fileSearchStoreId: 'my-store-123')->get();
-$client->fileSearchStores(fileSearchStoreId: 'fileSearchStores/my-store-123')->get();
+$client->fileSearchStores('my-store-123')->get();
+$client->fileSearchStores('fileSearchStores/my-store-123')->get();
 
 // Documents too:
-$client->fileSearchStores(fileSearchStoreId: 'my-store')->documents(documentId: 'doc-456')->get();
-$client->fileSearchStores(fileSearchStoreId: 'fileSearchStores/my-store')
+$client->fileSearchStores('my-store')->documents(documentId: 'doc-456')->get();
+$client->fileSearchStores('fileSearchStores/my-store')
     ->documents(documentId: 'fileSearchStores/my-store/documents/doc-456')
     ->get();
+
+// Operations (nested under store):
+$client->fileSearchStores('my-store')->operations(operationId: 'op-123')->get();
+$client->fileSearchStores('fileSearchStores/my-store')
+    ->operations(operationId: 'fileSearchStores/my-store/operations/op-123')
+    ->get();
+
+// Upload operations:
+$client->fileSearchStores('my-store')->uploadOperations(operationId: 'up-456')->get();
 ```
 
 **Implementation:**
@@ -799,7 +913,7 @@ Same pattern for:
 
 **No auto-iterators** - User manages pagination explicitly.
 
-### 6. Python SDK Parity (with PHP Idioms)
+### 7. Python SDK Parity (with PHP Idioms)
 
 Match Python SDK API surface while adapting for PHP conventions and improving usability:
 ```python
@@ -814,7 +928,7 @@ operation = client.file_search_stores.upload_to_file_search_store(
 # PHP equivalent (improved with stateful resources)
 $store = $client->fileSearchStores()->create(displayName: 'name');
 $storeId = basename($store->name);
-$operation = $client->fileSearchStores(fileSearchStoreId: $storeId)->uploadToFileSearchStore(
+$operation = $client->fileSearchStores($storeId)->uploadToFileSearchStore(
     filePath: 'file.txt',
     displayName: 'file-name'
 );
@@ -827,7 +941,7 @@ Key differences for PHP:
 - **Stateful resources** - Resources can be scoped to specific IDs for cleaner API
 - **Name normalization** - Accept both short IDs and full resource names
 
-### 7. Error Handling
+### 8. Error Handling
 
 Operations can fail:
 - Check `operation->done` before accessing results
@@ -858,7 +972,7 @@ $storeId = basename($store->name); // "my-documents-abc123"
 // 2. Method: media.uploadToFileSearchStore
 // Upload and import file (returns Operation immediately)
 // Note: Can use either full name or short ID
-$operation = $client->fileSearchStores(fileSearchStoreId: $storeId)->uploadToFileSearchStore(
+$operation = $client->fileSearchStores($storeId)->uploadToFileSearchStore(
     filePath: 'sample.txt',
     displayName: 'Sample Document'
 );
@@ -868,7 +982,10 @@ echo "Uploading";
 while (!$operation->done) {
     echo ".";
     sleep(seconds: 5);
-    $operation = $client->operations()->get(operation: $operation);
+    // Extract operation ID from operation name (e.g., "fileSearchStores/abc/upload/operations/xyz" -> "xyz")
+    $opId = basename($operation->name);
+    // Use nested uploadOperations API
+    $operation = $client->fileSearchStores($storeId)->uploadOperations(operationId: $opId)->get();
 }
 echo "\n";
 
@@ -913,14 +1030,15 @@ $file = $client->files()->upload(
 
 // Method: fileSearchStores.importFile
 // Then import into file search store
-$operation = $client->fileSearchStores(fileSearchStoreId: $storeId)->importFile(
+$operation = $client->fileSearchStores($storeId)->importFile(
     fileName: $file->name  // Use full file name from Files API
 );
 
 // Poll until complete
+$opId = basename($operation->name);
 while (!$operation->done) {
     sleep(seconds: 5);
-    $operation = $client->operations()->get(operation: $operation);
+    $operation = $client->fileSearchStores($storeId)->operations(operationId: $opId)->get();
 }
 
 if ($operation->error) {
@@ -935,7 +1053,7 @@ use Gemini\Data\ChunkingConfig;
 use Gemini\Data\WhiteSpaceConfig;
 
 // Import with metadata
-$operation = $client->fileSearchStores(fileSearchStoreId: $storeId)->importFile(
+$operation = $client->fileSearchStores($storeId)->importFile(
     fileName: 'files/abc-123',
     customMetadata: [
         new CustomMetadata(key: 'author', stringValue: 'Robert Graves'),
@@ -964,14 +1082,14 @@ $response = $client->generativeModel('gemini-2.5-flash')
 ```php
 // Method: fileSearchStores.documents.list
 // List documents in store with pagination
-$response = $client->fileSearchStores(fileSearchStoreId: $storeId)->documents()->list(pageSize: 10);
+$response = $client->fileSearchStores($storeId)->documents()->list(pageSize: 10);
 foreach ($response->documents as $doc) {
     echo "{$doc->displayName}: {$doc->state->value} ({$doc->sizeBytes} bytes)\n";
 }
 
 // Get next page if available
 if ($response->nextPageToken) {
-    $nextPage = $client->fileSearchStores(fileSearchStoreId: $storeId)->documents()->list(
+    $nextPage = $client->fileSearchStores($storeId)->documents()->list(
         pageSize: 10,
         pageToken: $response->nextPageToken
     );
@@ -980,11 +1098,11 @@ if ($response->nextPageToken) {
 // Method: fileSearchStores.documents.get
 // Get specific document (accepts short ID or full resource name)
 $docId = 'doc-123'; // Can also use 'fileSearchStores/my-store/documents/doc-123'
-$doc = $client->fileSearchStores(fileSearchStoreId: $storeId)->documents(documentId: $docId)->get();
+$doc = $client->fileSearchStores($storeId)->documents(documentId: $docId)->get();
 
 // Method: fileSearchStores.documents.query
 // Query document directly with semantic search
-$results = $client->fileSearchStores(fileSearchStoreId: $storeId)->documents(documentId: $docId)->query(
+$results = $client->fileSearchStores($storeId)->documents(documentId: $docId)->query(
     query: 'What are the main topics?',
     resultsCount: 5
 );
@@ -996,12 +1114,22 @@ foreach ($results->relevantChunks as $chunk) {
 
 // Method: fileSearchStores.documents.delete
 // Delete document (force=true to delete chunks too)
-$client->fileSearchStores(fileSearchStoreId: $storeId)->documents(documentId: $docId)->delete(force: true);
+$client->fileSearchStores($storeId)->documents(documentId: $docId)->delete(force: true);
 
 // Fluent chaining also works
-$client->fileSearchStores(fileSearchStoreId: 'my-store-123')
+$client->fileSearchStores('my-store-123')
     ->documents(documentId: 'my-doc-456')
     ->delete(force: true);
+
+// Operations polling with nested API
+$operation = $client->fileSearchStores('my-store-123')
+    ->operations(operationId: 'my-op-456')
+    ->get();
+
+// Upload operations polling
+$uploadOp = $client->fileSearchStores('my-store-123')
+    ->uploadOperations(operationId: 'my-upload-op-789')
+    ->get();
 ```
 
 ## Testing Strategy
@@ -1050,6 +1178,9 @@ Add new section after "Cached content":
 - Chunking configuration
 - Metadata and filtering
 - Citations
+- **Nested operations polling** - Show nested API (`fileSearchStores('store-id')->operations('op-id')->get()`)
+- **Upload operations** - Show `uploadOperations()` accessor for upload-specific operations
+- Note both operation families: `fileSearchStores.operations.get` and `fileSearchStores.upload.operations.get`
 
 ### CLAUDE.md
 Add to Architecture section:
@@ -1205,8 +1336,10 @@ public function get(): FileSearchStore
 ```
 
 **Operations requiring scope:**
-- FileSearchStores: `get()`, `delete()`, `uploadToFileSearchStore()`, `importFile()`, `documents()`
+- FileSearchStores: `get()`, `delete()`, `uploadToFileSearchStore()`, `importFile()`, `documents()`, `operations()`, `uploadOperations()`
 - Documents: `get()`, `delete()`, `query()`
+- Operations (scoped): `get()` (requires operation ID)
+- UploadOperations (scoped): `get()` (requires operation ID)
 
 **Operations NOT requiring scope:**
 - FileSearchStores: `list()`, `create()`
@@ -1234,15 +1367,18 @@ This is a new feature (not breaking changes):
    ```php
    while (!$operation->done) {
        sleep(seconds: 5);
-       $operation = $client->operations()->get(operation: $operation);
+       $opId = basename($operation->name);
+       $operation = $client->fileSearchStores('store-id')->operations($opId)->get();
    }
    ```
 
 2. **✅ Stateful resources** - Resources can be scoped to specific IDs for fluent API
    ```php
    // Scoped to a specific store
-   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->get();
-   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents()->list();
+   $client->fileSearchStores('abc-123')->get();
+   $client->fileSearchStores('abc-123')->documents()->list();
+   $client->fileSearchStores('abc-123')->operations('op-id')->get();
+   $client->fileSearchStores('abc-123')->uploadOperations('up-id')->get();
 
    // Not scoped - for global operations
    $client->fileSearchStores()->list();
@@ -1257,13 +1393,16 @@ This is a new feature (not breaking changes):
 4. **✅ Name normalization** - Accept both short IDs and full resource names (improved DX over Python SDK)
    ```php
    // Both work - normalization happens internally
-   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->get();
-   $client->fileSearchStores(fileSearchStoreId: 'fileSearchStores/abc-123')->get();
+   $client->fileSearchStores('abc-123')->get();
+   $client->fileSearchStores('fileSearchStores/abc-123')->get();
    ```
 
 5. **✅ Operation endpoint** - Special case: operation name IS the endpoint (no path construction)
    ```php
    // The name 'fileSearchStores/abc/operations/xyz' is used directly as endpoint
+   // Supports both operation families:
+   // - fileSearchStores/*/operations/* (general)
+   // - fileSearchStores/*/upload/operations/* (upload)
    ```
 
 6. **✅ Method naming** - Match Google API documentation exactly
@@ -1278,7 +1417,7 @@ This is a new feature (not breaking changes):
    $client->fileSearchStores()->get(); // ❌
 
    // Correct usage with named parameter
-   $client->fileSearchStores(fileSearchStoreId: 'abc-123')->get(); // ✅
+   $client->fileSearchStores('abc-123')->get(); // ✅
    ```
 
 8. **Future consideration** - Streaming uploads for very large files (not in initial implementation)
@@ -1289,12 +1428,14 @@ This is a new feature (not breaking changes):
 - [ ] All data objects implement `Arrayable` with proper serialization
 - [ ] All requests properly construct endpoints and bodies
 - [ ] All responses properly parse API data
-- [ ] **Stateful resources** - FileSearchStores and Documents can be scoped to specific IDs
+- [ ] **Stateful resources** - FileSearchStores, Documents, and Operations can be scoped to specific IDs
 - [ ] **Name normalization** - Accept both short IDs and full resource names
 - [ ] **Scope validation** - Throw `InvalidArgumentException` when required IDs are missing
 - [ ] FileSearchStores resource matches Python SDK capabilities (with improved API)
 - [ ] Documents resource fully functional
-- [ ] Operations polling works correctly (both Operation object and string name)
+- [ ] **Nested operations** - Operations and UploadOperations resources scoped under FileSearchStores
+- [ ] Operations polling works correctly (nested API)
+- [ ] Both operation families supported (general and upload operations)
 - [ ] Tool integration works with generateContent
 - [ ] Metadata filtering works (both structured for queries and string for tools)
 - [ ] Pagination works correctly (matching Files API pattern)
@@ -1341,9 +1482,9 @@ $client->fileSearchStores()
 **Updated:** Resources can be scoped to specific IDs for cleaner, more fluent API
 ```php
 // New approach
-$client->fileSearchStores(fileSearchStoreId: 'abc-123')->get();
-$client->fileSearchStores(fileSearchStoreId: 'abc-123')->uploadToFileSearchStore(filePath: 'file.txt');
-$client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents(documentId: 'doc-456')->get();
+$client->fileSearchStores('abc-123')->get();
+$client->fileSearchStores('abc-123')->uploadToFileSearchStore(filePath: 'file.txt');
+$client->fileSearchStores('abc-123')->documents(documentId: 'doc-456')->get();
 ```
 
 ### 2. Name Normalization
@@ -1378,6 +1519,12 @@ $client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents(documentId: '
 - Throws `InvalidArgumentException` with helpful messages when scope is missing
 - Clear distinction between global operations (list, create) and scoped operations (get, delete)
 
+### 6. Nested Operations Resources
+**Updated:** Operations are first-class nested resources under FileSearchStores, mirroring Documents
+- `operations(?string $operationId = null)` - General operations (fileSearchStores.operations.get)
+- `uploadOperations(?string $operationId = null)` - Upload operations (fileSearchStores.upload.operations.get)
+- Both operation families supported per Google's API spec
+
 ### Implementation Benefits
 ✅ **Cleaner API** - Less repetition, more intuitive chaining
 ✅ **Better DX** - Accept flexible input formats, validate early with clear errors
@@ -1391,8 +1538,8 @@ $client->fileSearchStores(fileSearchStoreId: 'abc-123')->documents(documentId: '
 - Phase 2 (Tool Integration): 2 hours
 - Phase 3 (FileSearchStores): 6-8 hours
 - Phase 4 (Documents): 4-6 hours
-- Phase 5 (Operations): 3-4 hours
+- Phase 5 (Operations): 4-5 hours
 - Phase 6 (Testing Support): 4-6 hours
 - Phase 7 (Documentation): 3-4 hours
 
-**Total: ~30-40 hours** for complete implementation with tests and documentation.
+**Total: ~31-41 hours** for complete implementation with tests and documentation.
