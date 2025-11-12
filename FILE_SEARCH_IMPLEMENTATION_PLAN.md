@@ -1236,27 +1236,38 @@ Add to Architecture section:
 ## Critical Implementation Gotchas
 
 ### 1. Operation Endpoint Handling
-**The operation name IS the full endpoint path.** Don't construct additional paths.
-
-This is different from most endpoints where you construct the path from parts. With operations, the `name` field already contains the complete path.
+**Operation resource names follow the same normalization pattern as documents.**
 
 ```php
-// When you get an operation back, its name is the full path:
-$operation->name = 'fileSearchStores/abc-123/upload/operations/xyz-789';
+// User calls with short operation ID:
+$client->fileSearchStores('abc-123')->operations('xyz')->get();
 
-// To poll this operation, use the name directly as the endpoint:
-// GET /v1beta/fileSearchStores/abc-123/upload/operations/xyz-789
-$request = new GetOperationRequest(name: $operation->name);
+// SDK normalizes the operation ID to full resource name:
+// 'xyz' → 'fileSearchStores/abc-123/operations/xyz'
 
-// CORRECT: The name IS the endpoint
-$endpoint = $operation->name; // "fileSearchStores/abc/operations/xyz"
+// That normalized name IS the endpoint:
+// GET /v1beta/fileSearchStores/abc-123/operations/xyz
 
-// WRONG: Don't add prefix or construct path
-$endpoint = "operations/" . $operation->name; // ❌ Incorrect
-$endpoint = "fileSearchStores/{id}/operations/{opId}"; // ❌ Don't construct, use name as-is
+// IMPLEMENTATION in Operations class:
+private function normalizeOperationName(string $storeId, string $opId): string
+{
+    $store = $this->normalizeStoreName($storeId); // 'fileSearchStores/abc-123'
+
+    // If opId already has the full path, use as-is
+    if (str_starts_with($opId, "{$store}/operations/")) {
+        return $opId;
+    }
+
+    // Otherwise, construct the full resource name
+    return "{$store}/operations/{$opId}";
+}
+
+// Then use this normalized name as the endpoint
+$name = $this->normalizeOperationName($this->fileSearchStoreId, $this->operationId);
+$request = new GetOperationRequest(name: $name);
 ```
 
-The `GetOperationRequest` should use the operation name directly without any path manipulation.
+**Key Point**: Normalize short IDs to full resource names (just like documents), then use the normalized name as the endpoint. No additional path construction after normalization.
 
 ### 2. CustomMetadata Validation
 Must have exactly one value type (not both, not neither):
