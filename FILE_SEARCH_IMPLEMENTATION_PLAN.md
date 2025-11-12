@@ -877,7 +877,7 @@ $client->fileSearchStores('my-store')->uploadOperations('up-456')->get();
 - If no, add the appropriate prefix
 - For documents, construct the full path: `fileSearchStores/{storeId}/documents/{docId}`
 
-**Rationale:** While the Python SDK doesn't normalize, PHP can offer a better developer experience by accepting both forms. The full resource names are still used internally and in API requests.
+**Rationale:** PHP offers a better developer experience by accepting both forms. The full resource names are still used internally and in API requests.
 
 ### 4. Metadata Filtering
 
@@ -913,35 +913,7 @@ Same pattern for:
 
 **No auto-iterators** - User manages pagination explicitly.
 
-### 7. Python SDK Parity (with PHP Idioms)
-
-Match Python SDK API surface while adapting for PHP conventions and improving usability:
-```python
-# Python
-store = client.file_search_stores.create(config={'display_name': 'name'})
-operation = client.file_search_stores.upload_to_file_search_store(
-    file='file.txt',
-    file_search_store_name=store.name,
-    config={'display_name': 'file-name'}
-)
-
-# PHP equivalent (improved with stateful resources)
-$store = $client->fileSearchStores()->create(displayName: 'name');
-$storeId = basename($store->name);
-$operation = $client->fileSearchStores($storeId)->uploadToFileSearchStore(
-    filePath: 'file.txt',
-    displayName: 'file-name'
-);
-```
-
-Key differences for PHP:
-- Use camelCase method names (PHP convention)
-- Named parameters instead of config arrays (PHP 8.1+ feature)
-- Strong typing with enums and DTOs
-- **Stateful resources** - Resources can be scoped to specific IDs for cleaner API
-- **Name normalization** - Accept both short IDs and full resource names
-
-### 8. Error Handling
+### 7. Error Handling
 
 Operations can fail:
 - Check `operation->done` before accessing results
@@ -1363,7 +1335,7 @@ This is a new feature (not breaking changes):
 
 ## Design Decisions (Finalized)
 
-1. **✅ Operation polling** - Match Python SDK: users poll manually, no automatic polling helper
+1. **✅ Operation polling** - Users poll manually, no automatic polling helper
    ```php
    while (!$operation->done) {
        sleep(seconds: 5);
@@ -1390,7 +1362,7 @@ This is a new feature (not breaking changes):
    $response = $client->fileSearchStores()->list(pageSize: 10, pageToken: $token);
    ```
 
-4. **✅ Name normalization** - Accept both short IDs and full resource names (improved DX over Python SDK)
+4. **✅ Name normalization** - Accept both short IDs and full resource names
    ```php
    // Both work - normalization happens internally
    $client->fileSearchStores('abc-123')->get();
@@ -1431,7 +1403,7 @@ This is a new feature (not breaking changes):
 - [ ] **Stateful resources** - FileSearchStores, Documents, and Operations can be scoped to specific IDs
 - [ ] **Name normalization** - Accept both short IDs and full resource names
 - [ ] **Scope validation** - Throw `InvalidArgumentException` when required IDs are missing
-- [ ] FileSearchStores resource matches Python SDK capabilities (with improved API)
+- [ ] FileSearchStores resource fully functional
 - [ ] Documents resource fully functional
 - [ ] **Nested operations** - Operations and UploadOperations resources scoped under FileSearchStores
 - [ ] Operations polling works correctly (nested API)
