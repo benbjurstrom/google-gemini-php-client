@@ -1,0 +1,1038 @@
+# File Search API Implementation Plan
+
+## Overview
+
+This document outlines the implementation plan for adding Google Gemini's File Search API functionality to the PHP SDK. File Search enables Retrieval Augmented Generation (RAG) by allowing clients to upload files, chunk and index them, and perform semantic searches to ground model responses.
+
+## API Capabilities Summary
+
+### File Search Stores
+- Create, list, get, and delete file search stores
+- Upload files directly to stores with chunking configuration
+- Import existing files from the Files API
+- Long-running operations for upload/import with polling
+
+### Documents
+- List, get, and delete documents within stores
+- Query documents with semantic search
+- Custom metadata and filtering
+- Document lifecycle states (PENDING, ACTIVE, FAILED)
+
+### Integration with GenerateContent
+- Pass file search stores as tools in generation requests
+- Metadata filtering for targeted searches
+- Citations and grounding metadata in responses
+
+## Architecture Alignment
+
+This implementation follows the existing SDK patterns:
+1. **Request/Response pattern** - All operations use typed Request/Response objects
+2. **Resource classes** - High-level API methods in Resource classes
+3. **Data objects** - Immutable DTOs implementing `Arrayable`
+4. **Enums** - Type-safe constants
+5. **Testing support** - `Fakeable` responses and `ClientFake` integration
+
+## Implementation Components
+
+### 1. Enums (`src/Enums/`)
+
+#### `DocumentState.php`
+Document lifecycle states:
+```php
+enum DocumentState: string
+{
+    case STATE_UNSPECIFIED = 'STATE_UNSPECIFIED';
+    case STATE_PENDING = 'STATE_PENDING';
+    case STATE_ACTIVE = 'STATE_ACTIVE';
+    case STATE_FAILED = 'STATE_FAILED';
+}
+```
+
+### 2. Data Objects (`src/Data/`)
+
+#### Core FileSearch Data Objects
+
+**`FileSearchStore.php`**
+- Properties: `name`, `displayName`, `createTime`, `updateTime`, `activeDocumentsCount`, `pendingDocumentsCount`, `failedDocumentsCount`, `sizeBytes`
+- All timestamps as strings (RFC 3339), counts as int
+- Implements `Arrayable`
+
+**`Document.php`**
+- Properties: `name`, `displayName`, `customMetadata`, `updateTime`, `createTime`, `state`, `sizeBytes`, `mimeType`
+- `customMetadata` as array of `CustomMetadata`
+- `state` as `DocumentState` enum
+- Implements `Arrayable`
+
+**`CustomMetadata.php`**
+- Properties: `key` (string), `stringValue` (string|null), `numericValue` (int|float|null)
+- Union type for value - exactly one must be set (not both, not neither)
+- Constructor should validate that exactly one value type is provided
+- Implements `Arrayable`
+- Note: API uses camelCase JSON keys (`stringValue`, `numericValue`)
+
+**`ChunkingConfig.php`**
+- Properties: `whiteSpaceConfig` (`WhiteSpaceConfig|null`)
+- For future: could support other chunking strategies
+- Implements `Arrayable`
+
+**`WhiteSpaceConfig.php`**
+- Properties: `maxTokensPerChunk` (int|null), `maxOverlapTokens` (int|null)
+- Implements `Arrayable`
+
+**`Operation.php`** (Long-running operation)
+- Properties: `name` (string), `metadata` (array|null), `done` (bool), `error` (Status|null), `response` (array|null)
+- `metadata` and `response` contain `@type` discriminator fields (generic objects)
+- Only one of `error` or `response` can be set (union type in result)
+- If `done` is false, neither `error` nor `response` is set
+- If `done` is true, exactly one of `error` or `response` must be set
+- Implements `Arrayable`
+- Note: The `name` field contains the full operation path (e.g., `fileSearchStores/abc/operations/xyz`)
+
+**`Status.php`** (Error status for operations)
+- Properties: `code` (int), `message` (string), `details` (array|null)
+- Implements `Arrayable`
+
+**`RelevantChunk.php`** (Query result)
+- Properties: TBD - API docs don't specify exact structure
+- Expected fields: chunk identifier, chunk content/data, relevance score
+- Will need to determine from actual API responses or testing
+- Implements `Arrayable`
+
+**`MetadataFilter.php`** (For document queries)
+- Properties: `key` (string), `conditions` (array of `Condition`)
+- Used in structured document.query requests (different from string filter in Tool)
+- Implements `Arrayable`
+
+**`Condition.php`** (Filter condition)
+- Properties: `operation` (string), `stringValue` (string|null), `intValue` (int|null)
+- Operations: EQUAL, GREATER, GREATER_EQUAL, LESS, LESS_EQUAL (consider enum)
+- Implements `Arrayable`
+
+**IMPORTANT NOTE:** Document.query uses structured `MetadataFilter[]` objects, while Tool.fileSearch uses a string `metadataFilter` expression. These are different formats.
+
+#### Tool Integration
+
+**`FileSearch.php`** (Tool for generateContent)
+- Properties: `fileSearchStoreNames` (array of strings), `metadataFilter` (string|null)
+- Used in `Tool` constructor
+- Implements `Arrayable`
+
+**Update `Tool.php`**
+- Add property: `?FileSearch $fileSearch`
+- Update `toArray()` to include `'file_search' => $this->fileSearch?->toArray()`
+
+### 3. Request Objects
+
+#### FileSearchStores Requests (`src/Requests/FileSearchStores/`)
+
+**`CreateFileSearchStoreRequest.php`**
+- Endpoint: `fileSearchStores`
+- Method: POST
+- Body: `{ displayName?: string }`
+
+**`GetFileSearchStoreRequest.php`**
+- Endpoint: `fileSearchStores/{name}`
+- Method: GET
+- Path parameter: `name`
+
+**`ListFileSearchStoresRequest.php`**
+- Endpoint: `fileSearchStores`
+- Method: GET
+- Query params: `pageSize` (int|null), `pageToken` (string|null)
+
+**`DeleteFileSearchStoreRequest.php`**
+- Endpoint: `fileSearchStores/{name}`
+- Method: DELETE
+- Query params: `force` (bool)
+
+**`UploadToFileSearchStoreRequest.php`**
+- Endpoint: `{fileSearchStoreName}:uploadToFileSearchStore`
+- Method: POST (multipart/related upload like Files\UploadRequest)
+- Base URL: `/upload/v1beta/` for actual file uploads (replace `/v1beta/`)
+- Metadata-only base URL: `/v1beta/` (not used for this operation)
+- Body: multipart with metadata JSON + file data
+- Request body fields:
+  - `displayName` (string, optional)
+  - `customMetadata` (array, optional)
+  - `chunkingConfig` (object, optional)
+  - `mimeType` (string, optional - will be inferred if not provided)
+- Header: `X-Goog-Upload-Protocol: multipart`
+- Similar pattern to `Files\UploadRequest` but different endpoint and body structure
+- Must handle `fileSearchStoreName` parameter in path (not just simple endpoint)
+
+**`ImportFileRequest.php`**
+- Endpoint: `{fileSearchStoreName}:importFile`
+- Method: POST
+- Body: `{ fileName: string, customMetadata?: array, chunkingConfig?: object }`
+
+#### Documents Requests (`src/Requests/Documents/`)
+
+**`GetDocumentRequest.php`**
+- Endpoint: `fileSearchStores/{storeId}/documents/{documentId}`
+- Method: GET
+
+**`ListDocumentsRequest.php`**
+- Endpoint: `fileSearchStores/{storeId}/documents`
+- Method: GET
+- Query params: `pageSize` (int|null), `pageToken` (string|null)
+
+**`DeleteDocumentRequest.php`**
+- Endpoint: `fileSearchStores/{storeId}/documents/{documentId}`
+- Method: DELETE
+- Query params: `force` (bool)
+
+**`QueryDocumentRequest.php`**
+- Endpoint: `fileSearchStores/{storeId}/documents/{documentId}:query`
+- Method: POST
+- Body: `{ query: string, resultsCount?: int, metadataFilters?: array }`
+
+#### Operations Requests (`src/Requests/Operations/`)
+
+**`GetOperationRequest.php`**
+- Endpoint: **Dynamic** - The operation `name` IS the full endpoint path
+  - Example: `fileSearchStores/abc-123/operations/xyz-789`
+  - Example: `fileSearchStores/abc-123/upload/operations/xyz-789`
+- Method: GET
+- Special handling: Unlike other requests, the operation name is not a parameter but the actual endpoint
+- The request should use the operation name directly as the endpoint (no additional path construction)
+- Pattern matches: `{name=fileSearchStores/*/operations/*}` or `{name=fileSearchStores/*/upload/operations/*}`
+
+### 4. Response Objects
+
+#### FileSearchStores Responses (`src/Responses/FileSearchStores/`)
+
+**`CreateFileSearchStoreResponse.php`**
+- Contains: `FileSearchStore` object
+- Implements `ResponseContract`, uses `Fakeable`
+
+**`GetFileSearchStoreResponse.php`**
+- Contains: `FileSearchStore` object
+- Implements `ResponseContract`, uses `Fakeable`
+
+**`ListFileSearchStoresResponse.php`**
+- Contains: `array<FileSearchStore> $fileSearchStores`, `?string $nextPageToken`
+- Implements `ResponseContract`, uses `Fakeable`
+
+**`UploadToFileSearchStoreResponse.php`**
+- Contains: `Operation` object
+- Implements `ResponseContract`, uses `Fakeable`
+
+**`ImportFileResponse.php`**
+- Contains: `Operation` object
+- Implements `ResponseContract`, uses `Fakeable`
+
+#### Documents Responses (`src/Responses/Documents/`)
+
+**`GetDocumentResponse.php`**
+- Contains: `Document` object
+- Implements `ResponseContract`, uses `Fakeable`
+
+**`ListDocumentsResponse.php`**
+- Contains: `array<Document> $documents`, `?string $nextPageToken`
+- Implements `ResponseContract`, uses `Fakeable`
+
+**`QueryDocumentResponse.php`**
+- Contains: `array<RelevantChunk> $relevantChunks`
+- Implements `ResponseContract`, uses `Fakeable`
+
+#### Operations Responses (`src/Responses/Operations/`)
+
+**`GetOperationResponse.php`**
+- Contains: `Operation` object
+- Implements `ResponseContract`, uses `Fakeable`
+
+### 5. Resource Classes (`src/Resources/`)
+
+#### `FileSearchStores.php`
+
+Primary resource for file search store management:
+
+```php
+class FileSearchStores implements FileSearchStoresContract
+{
+    public function __construct(private readonly TransporterContract $transporter) {}
+
+    // Create a new file search store
+    public function create(?string $displayName = null): FileSearchStore
+
+    // Get a specific file search store
+    public function get(string $name): FileSearchStore
+
+    // List all file search stores with pagination
+    public function list(?int $pageSize = null, ?string $pageToken = null): ListFileSearchStoresResponse
+
+    // Delete a file search store
+    public function delete(string $name, bool $force = false): void
+
+    // Upload file directly to store (multipart upload)
+    public function uploadToFileSearchStore(
+        string $fileSearchStoreName,
+        string $filePath,
+        ?string $displayName = null,
+        ?array $customMetadata = null,
+        ?ChunkingConfig $chunkingConfig = null,
+        ?MimeType $mimeType = null
+    ): Operation
+
+    // Import existing file from Files API
+    public function importFile(
+        string $fileSearchStoreName,
+        string $fileName,
+        ?array $customMetadata = null,
+        ?ChunkingConfig $chunkingConfig = null
+    ): Operation
+
+    // Get access to documents resource
+    public function documents(string $fileSearchStoreName): Documents
+}
+```
+
+#### `Documents.php`
+
+Resource for document operations within a store:
+
+```php
+class Documents implements DocumentsContract
+{
+    public function __construct(
+        private readonly TransporterContract $transporter,
+        private readonly string $fileSearchStoreName
+    ) {}
+
+    // Get a specific document
+    public function get(string $documentName): Document
+
+    // List documents in the store
+    public function list(?int $pageSize = null, ?string $pageToken = null): ListDocumentsResponse
+
+    // Delete a document
+    public function delete(string $documentName, bool $force = false): void
+
+    // Query a document with semantic search
+    public function query(
+        string $documentName,
+        string $query,
+        ?int $resultsCount = null,
+        ?array $metadataFilters = null
+    ): QueryDocumentResponse
+}
+```
+
+#### `Operations.php`
+
+Resource for polling long-running operations:
+
+```php
+class Operations implements OperationsContract
+{
+    public function __construct(private readonly TransporterContract $transporter) {}
+
+    /**
+     * Get operation status by name or Operation object
+     *
+     * @param Operation|string $operation Either an Operation object or operation name string
+     * @return Operation Updated operation with current status
+     *
+     * Example usage:
+     *   $op = $client->operations()->get($operation);
+     *   $op = $client->operations()->get('fileSearchStores/abc/operations/xyz');
+     */
+    public function get(Operation|string $operation): Operation
+    {
+        $name = $operation instanceof Operation ? $operation->name : $operation;
+        // Use name directly as endpoint
+    }
+}
+```
+
+**Critical implementation detail:** The operation name IS the endpoint. Don't construct additional paths.
+
+### 6. Client Integration (`src/Client.php`)
+
+Add methods to main Client class:
+
+```php
+/**
+ * File Search stores for RAG (Retrieval Augmented Generation)
+ */
+public function fileSearchStores(): FileSearchStores
+{
+    return new FileSearchStores(transporter: $this->transporter);
+}
+
+/**
+ * Operations for polling long-running tasks
+ */
+public function operations(): Operations
+{
+    return new Operations(transporter: $this->transporter);
+}
+```
+
+### 7. Contracts (`src/Contracts/Resources/`)
+
+**`FileSearchStoresContract.php`** - Interface for FileSearchStores resource
+**`DocumentsContract.php`** - Interface for Documents resource
+**`OperationsContract.php`** - Interface for Operations resource
+
+### 8. Testing Support
+
+#### Fake Responses (`src/Testing/Responses/Fixtures/`)
+
+**`FileSearchStores/`**
+- `create_file_search_store.json`
+- `get_file_search_store.json`
+- `list_file_search_stores.json`
+- `upload_to_file_search_store_operation.json`
+- `import_file_operation.json`
+
+**`Documents/`**
+- `get_document.json`
+- `list_documents.json`
+- `query_document.json`
+
+**`Operations/`**
+- `get_operation_pending.json`
+- `get_operation_complete.json`
+- `get_operation_error.json`
+
+#### ClientFake Updates (`src/Testing/ClientFake.php`)
+
+Add support for:
+- `$fake->fileSearchStores()` - Returns fake FileSearchStores resource
+- `$fake->operations()` - Returns fake Operations resource
+- `$fake->assertSent(FileSearchStores::class, ...)`
+- `$fake->assertSent(Operations::class, ...)`
+
+#### Testing Resource Classes (`src/Testing/Resources/`)
+
+**`FileSearchStoresFake.php`** - Fake implementation
+**`DocumentsFake.php`** - Fake implementation
+**`OperationsFake.php`** - Fake implementation
+
+### 9. Tests (`tests/`)
+
+**`tests/Resources/FileSearchStoresTest.php`**
+- Test create, get, list, delete operations
+- Test uploadToFileSearchStore
+- Test importFile
+- Test pagination
+- Test documents() accessor
+
+**`tests/Resources/DocumentsTest.php`**
+- Test get, list, delete operations
+- Test query with filters
+- Test pagination
+
+**`tests/Resources/OperationsTest.php`**
+- Test operation polling
+- Test with Operation object and string name
+
+**`tests/Data/FileSearchTest.php`**
+- Test FileSearch tool integration
+- Test metadata filters
+
+## Implementation Sequence
+
+### Phase 1: Core Data Objects (~4-6 hours) ✅ COMPLETE
+1. ✅ Create enum: `DocumentState` (4 states) - DONE
+2. ✅ Create `FileSearchStore` data object (8 properties) - DONE
+3. ✅ Create `Document` data object (8 properties) - DONE
+4. ✅ Create `CustomMetadata` with validation (exactly one value type) - DONE
+5. ✅ Create `ChunkingConfig` and `WhiteSpaceConfig` - DONE
+6. ✅ Create `Operation` data object (handle union type for error/response) - DONE
+7. ✅ Create `Status` data object - DONE
+8. ✅ Create `RelevantChunk` (structure TBD from API testing) - DONE
+9. ✅ Create `MetadataFilter` and `Condition` (for document queries) - DONE
+10. ⏭️ Write unit tests for all data objects - DEFERRED (will do comprehensively later)
+
+### Phase 2: Tool Integration (~2 hours) ✅ COMPLETE
+1. ✅ Create `FileSearch` data object (fileSearchStoreNames array, metadataFilter string) - DONE
+2. ✅ Update `Tool.php` to add `?FileSearch $fileSearch` property - DONE
+3. ✅ Update `Tool::toArray()` to serialize fileSearch with correct key (`file_search`) - DONE
+4. ✅ PHPStan validation passed (no errors) - DONE
+5. ⏭️ Integration testing deferred (will verify with full integration tests later)
+
+**IMPORTANT**: Run `vendor/bin/phpstan analyse --memory-limit=2G` periodically during implementation to catch type errors early.
+
+### Phase 3: FileSearchStores Resource (~6-8 hours) ✅ COMPLETE
+1. ✅ Create `CreateFileSearchStoreRequest` (POST fileSearchStores) - DONE
+2. ✅ Create `GetFileSearchStoreRequest` (GET fileSearchStores/{name}) - DONE
+3. ✅ Create `ListFileSearchStoresRequest` (GET with pagination) - DONE
+4. ✅ Create `DeleteFileSearchStoreRequest` (DELETE with force param) - DONE
+5. ✅ Create `UploadToFileSearchStoreRequest` (multipart upload - complex!) - DONE
+6. ✅ Create `ImportFileRequest` (POST with file reference) - DONE
+7. ✅ Create all corresponding Response objects - DONE
+8. ✅ Create `FileSearchStores` resource class with all methods - DONE
+9. ✅ Create `FileSearchStoresContract` interface - DONE
+10. ✅ Add `fileSearchStores()` method to `Client` - DONE
+11. ⏭️ Write comprehensive tests (CRUD + upload/import flows) - DEFERRED
+
+Note: PHPStan errors for missing Documents class will be resolved in Phase 4.
+
+### Phase 4: Documents Resource (~4-6 hours)  ✅ COMPLETE
+1. ✅ Create `GetDocumentRequest` (GET fileSearchStores/{store}/documents/{doc})
+2. ✅ Create `ListDocumentsRequest` (GET with parent and pagination)
+3. ✅ Create `DeleteDocumentRequest` (DELETE with force param)
+4. ✅ Create `QueryDocumentRequest` (POST with query and filters)
+5. ✅ Create all corresponding Response objects
+6. ✅ Create `Documents` resource class (takes store name in constructor)
+7. ✅ Create `DocumentsContract` interface
+8. ✅ Wire up `documents($storeName)` accessor in FileSearchStores
+9. ✅ Write tests for all document operations
+
+### Phase 5: Operations Resource (~3-4 hours)  ✅ COMPLETE
+1. ✅ Create `GetOperationRequest` (special: name IS the endpoint)
+2. ✅ Create `GetOperationResponse`
+3. ✅ Create `Operations` resource class with `get()` method
+4. ✅ Create `OperationsContract` interface
+5. ✅ Add `operations()` method to `Client`
+6. ✅ Test operation polling flow (pending → complete/error)
+7. ✅ Test with both Operation object and string name
+
+### Phase 6: Testing Support (~4-6 hours)
+1. ✅ Create fixture: `create_file_search_store.json`
+2. ✅ Create fixture: `list_file_search_stores.json`
+3. ✅ Create fixture: `upload_to_file_search_store_operation.json`
+4. ✅ Create fixture: `import_file_operation.json`
+5. ✅ Create fixture: `get_document.json`
+6. ✅ Create fixture: `list_documents.json`
+7. ✅ Create fixture: `query_document.json`
+8. ✅ Create fixture: `get_operation_pending.json`
+9. ✅ Create fixture: `get_operation_complete.json`
+10. ✅ Create fixture: `get_operation_error.json`
+11. ✅ Update `ClientFake` to support new resources
+12. ✅ Create `FileSearchStoresFake`, `DocumentsFake`, `OperationsFake`
+13. ✅ Add assertion methods for new resources
+14. ✅ Write tests using ClientFake
+
+### Phase 7: Documentation & Examples (~3-4 hours)
+1. ✅ Add "File Search" section to README.md (after Cached Content)
+2. ✅ Include basic usage example (create, upload, poll, query)
+3. ✅ Include import workflow example
+4. ✅ Include chunking configuration example
+5. ✅ Include metadata filtering example
+6. ✅ Include document management examples
+7. ✅ Document operation polling pattern
+8. ✅ Document supported models (gemini-2.5-pro, gemini-2.5-flash)
+9. ✅ Document rate limits and file size constraints
+10. ✅ Update CLAUDE.md with File Search architecture details
+11. ✅ Add File Search to "Common Development Tasks" section
+
+## Key Design Considerations
+
+### 1. File Upload Handling
+
+The `uploadToFileSearchStore` method requires multipart upload similar to `Files\UploadRequest`:
+- Use `/upload/v1beta/` base URL for actual file uploads
+- Use `/v1beta/` for metadata-only requests
+- Support chunking configuration in request body
+- Auto-detect MIME type if not provided
+
+### 2. Long-running Operations
+
+Operations are asynchronous:
+- Return `Operation` object immediately
+- Client polls using `operations()->get($operation)`
+- Check `operation->done` boolean
+- Handle both success (`response`) and error (`error`) cases
+- Support polling with delays (user responsibility)
+
+### 3. Name Handling
+
+Resource names have hierarchical structure:
+- `fileSearchStores/{id}`
+- `fileSearchStores/{id}/documents/{docId}`
+- `fileSearchStores/{id}/operations/{opId}`
+- `fileSearchStores/{id}/upload/operations/{opId}`
+
+**No normalization** - Use names exactly as provided (matching Python SDK behavior):
+```php
+// Always use full resource names
+$client->fileSearchStores()->get('fileSearchStores/my-store-123');
+$client->fileSearchStores()->documents('fileSearchStores/my-store-123')->get('fileSearchStores/my-store-123/documents/doc-456');
+
+// Don't accept short forms - this is NOT supported:
+// $client->fileSearchStores()->get('my-store'); // ❌
+```
+
+**Rationale:** Python SDK doesn't normalize, and it's clearer to use full resource names matching API responses.
+
+### 4. Metadata Filtering
+
+Two levels of metadata support:
+1. **Document-level**: Added during import/upload
+2. **Query-level**: Filter expression string (e.g., `"author=Robert Graves"`)
+
+Filter syntax follows [google.aip.dev/160](https://google.aip.dev/160).
+
+### 5. Pagination Pattern
+
+**Match existing Files API** - Explicit pagination, no automatic iteration:
+
+```php
+// First page
+$response = $client->fileSearchStores()->list(pageSize: 10);
+foreach ($response->fileSearchStores as $store) {
+    // Process store
+}
+
+// Manually fetch next page if needed
+if ($response->nextPageToken) {
+    $nextPage = $client->fileSearchStores()->list(
+        pageSize: 10,
+        pageToken: $response->nextPageToken
+    );
+}
+```
+
+Same pattern for:
+- `fileSearchStores()->list()`
+- `documents()->list()`
+
+**No auto-iterators** - User manages pagination explicitly.
+
+### 6. Python SDK Parity (with PHP Idioms)
+
+Match Python SDK API surface while adapting for PHP conventions:
+```python
+# Python
+store = client.file_search_stores.create(config={'display_name': 'name'})
+operation = client.file_search_stores.upload_to_file_search_store(
+    file='file.txt',
+    file_search_store_name=store.name,
+    config={'display_name': 'file-name'}
+)
+
+# PHP equivalent
+$store = $client->fileSearchStores()->create(displayName: 'name');
+$operation = $client->fileSearchStores()->uploadToFileSearchStore(
+    fileSearchStoreName: $store->name,
+    filePath: 'file.txt',
+    displayName: 'file-name'
+);
+```
+
+Key differences for PHP:
+- Use camelCase method names (PHP convention)
+- Named parameters instead of config arrays (PHP 8.1+ feature)
+- Strong typing with enums and DTOs
+
+### 7. Error Handling
+
+Operations can fail:
+- Check `operation->done` before accessing results
+- If `operation->error` is set, operation failed
+- `Status` object contains `code`, `message`, `details`
+- Document states: `STATE_FAILED` indicates processing failure
+
+## Usage Examples (PHP)
+
+### Basic File Search Flow
+```php
+use Gemini;
+use Gemini\Data\FileSearch;
+use Gemini\Data\Tool;
+
+$client = Gemini::client($apiKey);
+
+// 1. Create file search store
+$store = $client->fileSearchStores()->create(displayName: 'My Documents');
+echo "Created store: {$store->name}\n";
+
+// 2. Upload and import file (returns Operation immediately)
+$operation = $client->fileSearchStores()->uploadToFileSearchStore(
+    fileSearchStoreName: $store->name,
+    filePath: 'sample.txt',
+    displayName: 'Sample Document'
+);
+
+// 3. Poll until processing complete (user's responsibility)
+echo "Uploading";
+while (!$operation->done) {
+    echo ".";
+    sleep(5);
+    $operation = $client->operations()->get($operation);
+}
+echo "\n";
+
+// 4. Check for errors
+if ($operation->error) {
+    throw new Exception("Upload failed: {$operation->error->message}");
+}
+
+echo "Upload complete!\n";
+
+// 5. Use file search in generation
+$response = $client->generativeModel('gemini-2.5-flash')
+    ->withTool(new Tool(
+        fileSearch: new FileSearch(
+            fileSearchStoreNames: [$store->name]
+        )
+    ))
+    ->generateContent('What is this document about?');
+
+echo $response->text();
+
+// 6. Access citations (grounding metadata)
+$candidate = $response->candidates[0];
+if (isset($candidate->groundingMetadata)) {
+    echo "\nSources:\n";
+    foreach ($candidate->groundingMetadata->groundingChunks ?? [] as $chunk) {
+        if (isset($chunk->web?->uri)) {
+            echo "- {$chunk->web->uri}\n";
+        }
+    }
+}
+```
+
+### Alternative: Import Existing File
+```php
+// First upload file to Files API
+$file = $client->files()->upload(
+    filename: 'sample.txt',
+    displayName: 'Sample File'
+);
+
+// Then import into file search store
+$operation = $client->fileSearchStores()->importFile(
+    fileSearchStoreName: $store->name,
+    fileName: $file->name  // Use full file name from Files API
+);
+
+// Poll until complete
+while (!$operation->done) {
+    sleep(5);
+    $operation = $client->operations()->get($operation);
+}
+
+if ($operation->error) {
+    throw new Exception("Import failed: {$operation->error->message}");
+}
+```
+
+### With Custom Metadata and Filtering
+```php
+use Gemini\Data\CustomMetadata;
+use Gemini\Data\ChunkingConfig;
+use Gemini\Data\WhiteSpaceConfig;
+
+// Import with metadata
+$operation = $client->fileSearchStores()->importFile(
+    fileSearchStoreName: $store->name,
+    fileName: 'files/abc-123',
+    customMetadata: [
+        new CustomMetadata(key: 'author', stringValue: 'Robert Graves'),
+        new CustomMetadata(key: 'year', numericValue: 1934),
+    ],
+    chunkingConfig: new ChunkingConfig(
+        whiteSpaceConfig: new WhiteSpaceConfig(
+            maxTokensPerChunk: 200,
+            maxOverlapTokens: 20
+        )
+    )
+);
+
+// Query with metadata filter
+$response = $client->generativeModel('gemini-2.5-flash')
+    ->withTool(new Tool(
+        fileSearch: new FileSearch(
+            fileSearchStoreNames: [$store->name],
+            metadataFilter: 'author="Robert Graves"'
+        )
+    ))
+    ->generateContent("Tell me about the book 'I, Claudius'");
+```
+
+### Document Management
+```php
+// Access documents resource for a specific store
+$documents = $client->fileSearchStores()->documents($store->name);
+
+// List documents in store with pagination
+$response = $documents->list(pageSize: 10);
+foreach ($response->documents as $doc) {
+    echo "{$doc->displayName}: {$doc->state->value} ({$doc->sizeBytes} bytes)\n";
+}
+
+// Get next page if available
+if ($response->nextPageToken) {
+    $nextPage = $documents->list(
+        pageSize: 10,
+        pageToken: $response->nextPageToken
+    );
+}
+
+// Get specific document (use full resource name)
+$doc = $documents->get('fileSearchStores/my-store/documents/doc-123');
+
+// Query document directly with semantic search
+$results = $documents->query(
+    documentName: $doc->name,
+    query: 'What are the main topics?',
+    resultsCount: 5
+);
+
+foreach ($results->relevantChunks as $chunk) {
+    echo "Score: {$chunk->relevanceScore}\n";
+    echo "Text: {$chunk->chunkData}\n\n";
+}
+
+// Delete document (force=true to delete chunks too)
+$documents->delete($doc->name, force: true);
+```
+
+## Testing Strategy
+
+### Unit Tests
+- Data object serialization/deserialization
+- Request object endpoint generation
+- Response object parsing
+- Enum values
+
+### Integration Tests (with mocks)
+- FileSearchStores CRUD operations
+- Document operations
+- Operation polling
+- Tool integration with generateContent
+- Error handling
+
+### Fake Client Tests
+```php
+use Gemini\Testing\ClientFake;
+use Gemini\Responses\FileSearchStores\CreateFileSearchStoreResponse;
+
+$fake = new ClientFake([
+    CreateFileSearchStoreResponse::fake([
+        'name' => 'fileSearchStores/test-123',
+        'displayName' => 'Test Store',
+    ]),
+]);
+
+$store = $fake->fileSearchStores()->create(displayName: 'Test Store');
+
+expect($store->name)->toBe('fileSearchStores/test-123');
+
+$fake->fileSearchStores()->assertSent(function ($method, $params) {
+    return $method === 'create' && $params[0] === 'Test Store';
+});
+```
+
+## Documentation Updates
+
+### README.md
+Add new section after "Cached content":
+- File Search Resource
+- Basic usage example
+- Upload vs. Import workflows
+- Chunking configuration
+- Metadata and filtering
+- Citations
+
+### CLAUDE.md
+Add to Architecture section:
+- FileSearchStores, Documents, Operations resources
+- Operation polling pattern
+- File Search tool integration
+- Metadata filtering
+
+## Critical Implementation Gotchas
+
+### 1. Operation Endpoint Handling
+**The operation name IS the full endpoint path.** Don't construct additional paths.
+
+```php
+// CORRECT
+$endpoint = $operation->name; // e.g., "fileSearchStores/abc/operations/xyz"
+$response = $transporter->request(new Request($endpoint));
+
+// WRONG - Don't do this
+$endpoint = "operations/" . $operation->name; // ❌
+```
+
+### 2. CustomMetadata Validation
+Must have exactly one value type (not both, not neither):
+
+```php
+// CORRECT
+new CustomMetadata(key: 'author', stringValue: 'John');
+new CustomMetadata(key: 'year', numericValue: 2024);
+
+// WRONG
+new CustomMetadata(key: 'test', stringValue: 'a', numericValue: 1); // ❌ Both set
+new CustomMetadata(key: 'test'); // ❌ Neither set
+```
+
+Add validation in constructor or provide static factory methods.
+
+### 3. Multipart Upload URL Replacement
+UploadToFileSearchStoreRequest must replace base URL:
+
+```php
+// Replace /v1beta/ with /upload/v1beta/ in base URL
+$baseUrl = str_replace('/v1beta/', '/upload/v1beta/', $baseUrl);
+```
+
+This is similar to Files\UploadRequest pattern.
+
+### 4. Two Different Metadata Filter Formats
+
+**Document.query** - Structured array:
+```php
+$metadataFilters = [
+    new MetadataFilter(
+        key: 'author',
+        conditions: [new Condition(operation: 'EQUAL', stringValue: 'Graves')]
+    )
+];
+```
+
+**Tool.fileSearch** - String expression:
+```php
+$fileSearch = new FileSearch(
+    fileSearchStoreNames: [$store->name],
+    metadataFilter: 'author="Robert Graves"'  // String!
+);
+```
+
+These are **different** and not interchangeable!
+
+### 5. Operation Union Types
+Operation has mutually exclusive fields:
+- If `done` is false: neither `error` nor `response` is set
+- If `done` is true: exactly one of `error` or `response` is set
+
+Handle appropriately:
+```php
+if ($operation->done) {
+    if ($operation->error) {
+        // Handle error
+    } elseif ($operation->response) {
+        // Handle success
+    }
+}
+```
+
+### 6. RelevantChunk Structure Unknown
+API docs don't specify the exact structure of `RelevantChunk` from document queries. Will need to:
+- Test against actual API to determine fields
+- Or make educated guess based on similar RAG APIs
+- Update data object once confirmed
+
+### 7. Tool Serialization Key
+The `fileSearch` property serializes to `file_search` (snake_case):
+
+```php
+// In Tool::toArray()
+if ($this->fileSearch !== null) {
+    $data['file_search'] = $this->fileSearch->toArray(); // Note: snake_case key
+}
+```
+
+This matches the existing pattern for `google_search` and `url_context`.
+
+### 8. Resource Name Format
+Always use full resource names (no short forms):
+- `fileSearchStores/abc-123` ✅
+- `abc-123` ❌
+
+Python SDK doesn't normalize, so neither should we.
+
+### 9. Document States
+Documents go through lifecycle states:
+- `STATE_PENDING` - Processing/indexing
+- `STATE_ACTIVE` - Ready for queries
+- `STATE_FAILED` - Processing failed
+
+Don't query documents until state is `ACTIVE`.
+
+### 10. Force Delete Cascading
+Both stores and documents support `force` parameter:
+- Store: deletes all documents and chunks
+- Document: deletes all chunks
+- Without `force`: fails if children exist
+
+Default to `force: false` to prevent accidental data loss.
+
+## Migration Notes
+
+This is a new feature (not breaking changes):
+- No existing code needs updating
+- Purely additive API surface
+- Tool class gains optional `fileSearch` property
+- Follows established patterns
+
+## Design Decisions (Finalized)
+
+1. **✅ Operation polling** - Match Python SDK: users poll manually, no automatic polling helper
+   ```php
+   while (!$operation->done) {
+       sleep(5);
+       $operation = $client->operations()->get($operation);
+   }
+   ```
+
+2. **✅ Resource context** - Use nested pattern for documents: `$client->fileSearchStores()->documents($storeName)`
+
+3. **✅ Pagination** - Match existing Files API: explicit pagination with `pageToken`, no auto-iterators
+   ```php
+   $response = $client->fileSearchStores()->list(pageSize: 10, pageToken: $token);
+   ```
+
+4. **✅ Name handling** - No normalization: use resource names exactly as provided (match Python SDK)
+   ```php
+   // Always use full names like 'fileSearchStores/abc-123'
+   $store = $client->fileSearchStores()->get('fileSearchStores/my-store');
+   ```
+
+5. **✅ Operation endpoint** - Special case: operation name IS the endpoint (no path construction)
+   ```php
+   // The name 'fileSearchStores/abc/operations/xyz' is used directly as endpoint
+   ```
+
+6. **Future consideration** - Streaming uploads for very large files (not in initial implementation)
+
+## Success Criteria
+
+### Functionality
+- [ ] All data objects implement `Arrayable` with proper serialization
+- [ ] All requests properly construct endpoints and bodies
+- [ ] All responses properly parse API data
+- [ ] FileSearchStores resource matches Python SDK capabilities
+- [ ] Documents resource fully functional
+- [ ] Operations polling works correctly (both Operation object and string name)
+- [ ] Tool integration works with generateContent
+- [ ] Metadata filtering works (both structured for queries and string for tools)
+- [ ] Pagination works correctly (matching Files API pattern)
+- [ ] Multipart upload works (similar to Files\UploadRequest)
+- [ ] Operation name used directly as endpoint (special case)
+
+### Code Quality
+- [ ] Comprehensive test coverage (>80%)
+- [ ] Fake client supports all new resources with assertions
+- [ ] Follows existing SDK patterns and conventions
+- [ ] Type-safe with PHPStan level compliance
+- [ ] Code style matches (passes `composer lint`)
+- [ ] All contracts defined for resources
+- [ ] Proper error handling (Operation errors, failed documents)
+
+### Documentation
+- [ ] README updated with File Search examples
+- [ ] Examples show both upload and import workflows
+- [ ] Examples show operation polling pattern
+- [ ] Examples show tool integration with generateContent
+- [ ] Examples show metadata filtering and citations
+- [ ] CLAUDE.md updated with architecture details
+- [ ] API limitations documented (file size, rate limits, supported models)
+
+## Timeline Estimate
+
+- Phase 1 (Data Objects): 4-6 hours
+- Phase 2 (Tool Integration): 2 hours
+- Phase 3 (FileSearchStores): 6-8 hours
+- Phase 4 (Documents): 4-6 hours
+- Phase 5 (Operations): 3-4 hours
+- Phase 6 (Testing Support): 4-6 hours
+- Phase 7 (Documentation): 3-4 hours
+
+**Total: ~30-40 hours** for complete implementation with tests and documentation.
