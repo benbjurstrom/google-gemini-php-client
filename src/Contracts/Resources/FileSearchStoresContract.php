@@ -9,9 +9,9 @@ use Gemini\Data\CustomMetadata;
 use Gemini\Data\FileSearchStore;
 use Gemini\Data\Operation;
 use Gemini\Enums\MimeType;
-use Gemini\Resources\Documents;
-use Gemini\Resources\Operations;
-use Gemini\Resources\UploadOperations;
+use Gemini\Resources\FileSearchStores\Documents;
+use Gemini\Resources\FileSearchStores\Operations;
+use Gemini\Resources\FileSearchStores\UploadOperations;
 use Gemini\Responses\FileSearchStores\ListFileSearchStoresResponse;
 
 interface FileSearchStoresContract

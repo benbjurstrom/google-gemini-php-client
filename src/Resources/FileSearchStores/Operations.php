@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Gemini\Resources;
+namespace Gemini\Resources\FileSearchStores;
 
 use Gemini\Contracts\Resources\OperationsContract;
 use Gemini\Contracts\TransporterContract;
@@ -13,14 +13,14 @@ use Gemini\Transporters\DTOs\ResponseDTO;
 use InvalidArgumentException;
 
 /**
- * UploadOperations resource for polling upload operation status.
+ * Operations resource for polling general operation status.
  *
  * Scoped resource - always nested under a FileSearchStore.
- * Handles operations at: fileSearchStores/{store}/upload/operations/{operation}
+ * Handles operations at: fileSearchStores/{store}/operations/{operation}
  *
- * @see https://ai.google.dev/api/file-search/file-search-stores#resource:-filesearchstores.upload.operations
+ * @see https://ai.google.dev/api/file-search/file-search-stores#resource:-filesearchstores.operations
  */
-final class UploadOperations implements OperationsContract
+final class Operations implements OperationsContract
 {
     public function __construct(
         private readonly TransporterContract $transporter,
@@ -29,8 +29,8 @@ final class UploadOperations implements OperationsContract
     ) {}
 
     /**
-     * Method: fileSearchStores.upload.operations.get
-     * Get a specific upload operation.
+     * Method: fileSearchStores.operations.get
+     * Get a specific operation.
      *
      * @throws InvalidArgumentException if not scoped to an operation
      */
@@ -39,11 +39,11 @@ final class UploadOperations implements OperationsContract
         if ($this->operationId === null) {
             throw new InvalidArgumentException(
                 'This operation requires an operation ID. '.
-                'Use $client->fileSearchStores(\'store-id\')->uploadOperations(\'op-id\')->get()'
+                'Use $client->fileSearchStores(\'store-id\')->operations(\'op-id\')->get()'
             );
         }
 
-        $name = $this->normalizeUploadOperationName($this->fileSearchStoreId, $this->operationId);
+        $name = $this->normalizeOperationName($this->fileSearchStoreId, $this->operationId);
 
         /** @var ResponseDTO<array{ name: string, metadata?: array<string, mixed>, done: bool, error?: array{code: int, message: string, details?: list<mixed>}, response?: array<string, mixed> }> $response */
         $response = $this->transporter->request(new GetOperationRequest(name: $name));
@@ -52,16 +52,16 @@ final class UploadOperations implements OperationsContract
     }
 
     /**
-     * Normalize upload operation ID to full resource name.
+     * Normalize operation ID to full resource name.
      */
-    private function normalizeUploadOperationName(string $storeId, string $opId): string
+    private function normalizeOperationName(string $storeId, string $opId): string
     {
         $store = str_starts_with($storeId, 'fileSearchStores/') ? $storeId : "fileSearchStores/{$storeId}";
 
-        if (str_starts_with($opId, "{$store}/upload/operations/")) {
+        if (str_starts_with($opId, "{$store}/operations/")) {
             return $opId;
         }
 
-        return "{$store}/upload/operations/{$opId}";
+        return "{$store}/operations/{$opId}";
     }
 }

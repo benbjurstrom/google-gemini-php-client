@@ -16,7 +16,7 @@ use Gemini\Resources\CachedContents;
 use Gemini\Resources\ChatSession;
 use Gemini\Resources\EmbeddingModel;
 use Gemini\Resources\Files;
-use Gemini\Resources\FileSearchStores;
+use Gemini\Resources\FileSearchStores\FileSearchStores;
 use Gemini\Resources\GenerativeModel;
 use Gemini\Resources\Models;
 

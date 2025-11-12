@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Gemini\Resources;
+namespace Gemini\Resources\FileSearchStores;
 
 use Gemini\Contracts\Resources\FileSearchStoresContract;
 use Gemini\Contracts\TransporterContract;
