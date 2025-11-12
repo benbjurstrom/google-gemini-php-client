@@ -33,6 +33,14 @@
       - [Count tokens](#count-tokens)
       - [Configuration](#configuration)
     - [Embedding Resource](#embedding-resource)
+    - [File Search](#file-search)
+      - [Basic File Search Flow](#basic-file-search-flow)
+      - [Upload vs Import: Decision Guide](#upload-vs-import-decision-guide)
+      - [Import Existing File](#import-existing-file)
+      - [Custom Metadata and Chunking Configuration](#custom-metadata-and-chunking-configuration)
+      - [Metadata Filtering](#metadata-filtering)
+      - [Document Management](#document-management)
+      - [Store Management](#store-management)
     - [Models](#models)
       - [List Models](#list-models)
       - [Get Model](#get-model)
@@ -562,6 +570,209 @@ print_r($response->embeddings);
 //         ),
 // ),
 // ]
+```
+
+### File Search
+
+File Search enables Retrieval Augmented Generation (RAG) by allowing you to upload documents, chunk and index them, and perform semantic searches to ground model responses. This feature helps the model provide more accurate and contextual answers based on your specific documents.
+
+**Supported Models**: `gemini-2.5-pro`, `gemini-2.5-flash`
+
+**Limits**:
+- Maximum file size per document: 100 MB
+- Storage limits vary by tier (Free: 1GB, Tier 1: 10GB, Tier 2: 100GB, Tier 3: 1TB)
+- 200+ supported MIME types including PDF, Word, Excel, PowerPoint, text files, code files, and more
+
+#### Basic File Search Flow
+
+```php
+use Gemini;
+use Gemini\Data\FileSearch;
+use Gemini\Data\Tool;
+
+$client = Gemini::client($yourApiKey);
+
+// 1. Create a file search store
+$store = $client->fileSearchStores()->create(displayName: 'My Documents');
+$storeId = basename($store->name); // Extract ID from full name
+
+// 2. Upload a file (returns Operation immediately)
+$operation = $client->fileSearchStores($storeId)->uploadToFileSearchStore(
+    filePath: 'document.pdf',
+    displayName: 'Sample Document'
+);
+
+// 3. Poll until processing is complete
+echo "Uploading";
+while (!$operation->done) {
+    echo ".";
+    sleep(5);
+    $opId = basename($operation->name);
+    $operation = $client->fileSearchStores($storeId)->uploadOperations($opId)->get();
+}
+echo "\n";
+
+// 4. Check for errors
+if ($operation->error) {
+    throw new Exception("Upload failed: {$operation->error->message}");
+}
+
+echo "Upload complete!\n";
+
+// 5. Use file search in generation
+$response = $client->generativeModel('gemini-2.5-flash')
+    ->withTool(new Tool(
+        fileSearch: new FileSearch(
+            fileSearchStoreNames: [$store->name]
+        )
+    ))
+    ->generateContent('What is this document about?');
+
+echo $response->text();
+
+// 6. Access citations (grounding metadata)
+$candidate = $response->candidates[0];
+if (isset($candidate->groundingMetadata)) {
+    echo "\nSources:\n";
+    foreach ($candidate->groundingMetadata->groundingChunks ?? [] as $chunk) {
+        if (isset($chunk->web?->uri)) {
+            echo "- {$chunk->web->uri}\n";
+        }
+    }
+}
+```
+
+#### Upload vs Import: Decision Guide
+
+**Use `uploadToFileSearchStore()` when:**
+- File is local or temporary
+- File is only needed for File Search (not generation)
+- Want one-step upload + chunking + indexing
+- File will be deleted after 48 hours (temporary File object)
+- Simpler API - one method call
+
+**Use `importFile()` when:**
+- File is already uploaded via Files API
+- File is used in multiple contexts (generation + search)
+- Want to reuse existing file metadata
+- Need file persistence beyond 48 hours (in Files API)
+- Want to separate upload from chunking/indexing
+- More flexible - can re-import with different chunking configs
+
+**Key Difference**: `uploadToFileSearchStore` creates a temporary File object (deleted after 48h) while `importFile` references a persistent File API object. The indexed data in File Search store persists indefinitely in both cases.
+
+#### Import Existing File
+
+```php
+// First upload file to Files API
+$file = $client->files()->upload(
+    filename: 'document.pdf',
+    displayName: 'Sample File'
+);
+
+// Then import into file search store
+$operation = $client->fileSearchStores($storeId)->importFile(
+    fileName: $file->name
+);
+
+// Poll until complete
+$opId = basename($operation->name);
+while (!$operation->done) {
+    sleep(5);
+    $operation = $client->fileSearchStores($storeId)->operations($opId)->get();
+}
+
+if ($operation->error) {
+    throw new Exception("Import failed: {$operation->error->message}");
+}
+```
+
+#### Custom Metadata and Chunking Configuration
+
+```php
+use Gemini\Data\CustomMetadata;
+use Gemini\Data\ChunkingConfig;
+use Gemini\Data\WhiteSpaceConfig;
+
+// Import with metadata and chunking config
+$operation = $client->fileSearchStores($storeId)->importFile(
+    fileName: 'files/abc-123',
+    customMetadata: [
+        new CustomMetadata(key: 'author', stringValue: 'Robert Graves'),
+        new CustomMetadata(key: 'year', numericValue: 1934),
+    ],
+    chunkingConfig: new ChunkingConfig(
+        whiteSpaceConfig: new WhiteSpaceConfig(
+            maxTokensPerChunk: 200,
+            maxOverlapTokens: 20
+        )
+    )
+);
+```
+
+#### Metadata Filtering
+
+Filter documents during generation using metadata:
+
+```php
+$response = $client->generativeModel('gemini-2.5-flash')
+    ->withTool(new Tool(
+        fileSearch: new FileSearch(
+            fileSearchStoreNames: [$store->name],
+            metadataFilter: 'author="Robert Graves"'
+        )
+    ))
+    ->generateContent("Tell me about the book 'I, Claudius'");
+```
+
+#### Document Management
+
+```php
+// List documents in store
+$response = $client->fileSearchStores($storeId)->documents()->list(pageSize: 10);
+foreach ($response->documents as $doc) {
+    echo "{$doc->displayName}: {$doc->state->value} ({$doc->sizeBytes} bytes)\n";
+}
+
+// Get next page if available
+if ($response->nextPageToken) {
+    $nextPage = $client->fileSearchStores($storeId)->documents()->list(
+        pageSize: 10,
+        pageToken: $response->nextPageToken
+    );
+}
+
+// Get specific document
+$doc = $client->fileSearchStores($storeId)->documents('doc-123')->get();
+
+// Query document directly with semantic search
+$results = $client->fileSearchStores($storeId)->documents('doc-123')->query(
+    query: 'What are the main topics?',
+    resultsCount: 5
+);
+
+foreach ($results->relevantChunks as $chunk) {
+    echo "Score: {$chunk->chunkRelevanceScore}\n";
+    echo "Text: {$chunk->text}\n\n";
+}
+
+// Delete document (force=true to delete chunks too)
+$client->fileSearchStores($storeId)->documents('doc-123')->delete(force: true);
+```
+
+#### Store Management
+
+```php
+// List all stores
+$stores = $client->fileSearchStores()->list(pageSize: 20);
+
+// Get specific store
+$store = $client->fileSearchStores('store-id')->get();
+echo "Active documents: {$store->activeDocumentsCount}\n";
+echo "Storage used: {$store->sizeBytes} bytes\n";
+
+// Delete store (force=true to delete all documents and chunks)
+$client->fileSearchStores('store-id')->delete(force: true);
 ```
 
 ### Models

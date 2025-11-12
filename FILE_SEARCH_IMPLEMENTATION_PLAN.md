@@ -347,11 +347,15 @@ enum DocumentState: string
 - Contains: `Operation` object
 - Implements `ResponseContract`, uses `Fakeable`
 
-### 5. Resource Classes (`src/Resources/`)
+### 5. Resource Classes (`src/Resources/FileSearchStores/`)
 
-#### `FileSearchStores.php`
+**All FileSearchStores-related resource classes are consolidated in `src/Resources/FileSearchStores/`** for better organization and discoverability.
+
+#### `FileSearchStores/FileSearchStores.php`
 
 **Stateful resource** - Can be scoped to a specific store ID or used for global operations.
+
+**Namespace:** `Gemini\Resources\FileSearchStores`
 
 ```php
 class FileSearchStores implements FileSearchStoresContract
@@ -443,9 +447,11 @@ class FileSearchStores implements FileSearchStoresContract
 }
 ```
 
-#### `Documents.php`
+#### `FileSearchStores/Documents.php`
 
 **Stateful resource** - Always scoped to a store, optionally scoped to a specific document.
+
+**Namespace:** `Gemini\Resources\FileSearchStores`
 
 ```php
 class Documents implements DocumentsContract
@@ -520,9 +526,11 @@ class Documents implements DocumentsContract
 }
 ```
 
-#### `Operations.php` (Scoped - Nested under FileSearchStores)
+#### `FileSearchStores/Operations.php` (Scoped - Nested under FileSearchStores)
 
 **Stateful resource** - Always scoped to a store, optionally scoped to a specific operation.
+
+**Namespace:** `Gemini\Resources\FileSearchStores`
 
 ```php
 final class Operations implements OperationsContract
@@ -569,9 +577,11 @@ final class Operations implements OperationsContract
 }
 ```
 
-#### `UploadOperations.php` (Scoped - Nested under FileSearchStores)
+#### `FileSearchStores/UploadOperations.php` (Scoped - Nested under FileSearchStores)
 
 **Stateful resource** - Always scoped to a store, optionally scoped to a specific upload operation.
+
+**Namespace:** `Gemini\Resources\FileSearchStores`
 
 ```php
 final class UploadOperations implements OperationsContract
@@ -622,6 +632,12 @@ final class UploadOperations implements OperationsContract
 
 Add methods to main Client class:
 
+**Import statement:**
+```php
+use Gemini\Resources\FileSearchStores\FileSearchStores;
+```
+
+**Method implementation:**
 ```php
 /**
  * File Search stores for RAG (Retrieval Augmented Generation)
@@ -650,6 +666,15 @@ public function fileSearchStores(?string $fileSearchStoreId = null): FileSearchS
 ### 7. Contracts (`src/Contracts/Resources/`)
 
 **`FileSearchStoresContract.php`** - Interface for FileSearchStores resource
+
+**Import statements:**
+```php
+use Gemini\Resources\FileSearchStores\Documents;
+use Gemini\Resources\FileSearchStores\Operations;
+use Gemini\Resources\FileSearchStores\UploadOperations;
+```
+
+**Interface definition:**
 ```php
 interface FileSearchStoresContract
 {
@@ -1574,7 +1599,9 @@ Accepts both short IDs and full resource names:
 All FileSearchStore-related code in one place:
 - `src/Requests/FileSearchStores/` (includes Documents and Operations requests)
 - `src/Responses/FileSearchStores/` (includes Documents and Operations responses)
+- `src/Resources/FileSearchStores/` (includes FileSearchStores, Documents, Operations, and UploadOperations resources)
 - Better organization and discoverability
+- All resources use `Gemini\Resources\FileSearchStores` namespace
 
 ### 4. Method Naming Alignment
 Method names explicitly match Google API documentation:
@@ -1611,6 +1638,3 @@ Operations are first-class nested resources under FileSearchStores, mirroring Do
 - Phase 7 (Documentation): 3-4 hours
 
 **Total: ~31-41 hours** for complete implementation with tests and documentation.
-
-
-
